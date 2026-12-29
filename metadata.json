@@ -1,5 +1,5 @@
 {
   "name": "Tarja Acadêmica BR",
-  "description": "Compositor editorial de tarjas e selos acadêmicos brasileiros para apresentações, figuras, artigos e materiais institucionais.",
+  "description": "Análise e tarjamento espelhado de dados sensíveis em documentos Office (.docx, .xlsx, .pptx, .odt) conforme LGPD, CEP/CONEP e revisão duplo-cega.",
   "requestFramePermissions": []
 }
