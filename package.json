@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --port=3000 --host=0.0.0.0",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/engine/detector.test.ts src/engine/findingNav.test.ts src/engine/office.test.ts src/engine/scrollSync.test.ts src/engine/scrollTarget.test.ts src/engine/verification.test.ts src/utils/memoriaVivaExtendedFormats.test.ts src/utils/memoriaVivaImageRedactor.test.ts src/utils/memoriaVivaMultiFormat.test.ts src/utils/memoriaVivaPdfExporter.test.ts src/security/security.test.ts",
+    "test": "tsx --test src/engine/detector.test.ts src/engine/findingNav.test.ts src/engine/office.test.ts src/engine/scrollSync.test.ts src/engine/scrollTarget.test.ts src/engine/verification.test.ts src/utils/memoriaVivaExtendedFormats.test.ts src/utils/memoriaVivaImageRedactor.test.ts src/utils/memoriaVivaMultiFormat.test.ts src/utils/memoriaVivaPdfExporter.test.ts src/security/security.test.ts src/utils/docxA7.test.ts",
     "check": "npm run lint && npm test"
   },
   "dependencies": {
