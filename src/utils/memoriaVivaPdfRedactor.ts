@@ -1,5 +1,5 @@
 import { textItemRect } from '../security/pdfGeometry';
-import { PDFArray, PDFDocument, PDFName } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString, decodePDFRawStream } from 'pdf-lib';
 import {
   buildDiscenteNamePatterns,
   LEGAL_REDACTION_CATALOG,
@@ -1139,6 +1139,10 @@ export async function buildIrreversiblePdfFromRasterPages(
     outDoc.catalog.delete(PDFName.of('AcroForm'));
     outDoc.catalog.delete(PDFName.of('JavaScript'));
     outDoc.catalog.delete(PDFName.of('OpenAction'));
+    outDoc.catalog.delete(PDFName.of('Outlines'));
+    outDoc.catalog.delete(PDFName.of('Names'));
+    outDoc.catalog.delete(PDFName.of('Dests'));
+    outDoc.catalog.delete(PDFName.of('StructTreeRoot'));
   }
 
   return await outDoc.save();
@@ -1187,7 +1191,14 @@ export async function buildSelectiveRedactedPdf(
       });
       page.node.delete(PDFName.of('Annots'));
     } else {
+      const srcPageNode = srcDoc.getPage(i).node;
+      for (const key of ['Annots', 'AA', 'B', 'StructParents']) {
+        srcPageNode.delete(PDFName.of(key));
+      }
       const [copied] = await outDoc.copyPages(srcDoc, [i]);
+      for (const key of ['Annots', 'AA', 'B', 'StructParents']) {
+        copied.node.delete(PDFName.of(key));
+      }
       outDoc.addPage(copied);
     }
   }
@@ -1209,6 +1220,92 @@ export async function buildSelectiveRedactedPdf(
 }
 
 // ---------------------------------------------------------------------------
+function decodePdfHexBytes(hex: string): string {
+  const clean = hex.replace(/\s+/g, '');
+  if (clean.length < 2) return '';
+  const even = clean.length % 2 === 0 ? clean : `${clean}0`;
+  const bytes = new Uint8Array(even.length / 2);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(even.slice(i * 2, i * 2 + 2), 16);
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    let out = '';
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      out += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
+    }
+    return out;
+  }
+  if (bytes.length >= 4 && bytes.length % 2 === 0 && bytes[0] === 0) {
+    let zeroEven = 0;
+    for (let i = 0; i < bytes.length; i += 2) {
+      if (bytes[i] === 0) zeroEven++;
+    }
+    if (zeroEven >= bytes.length / 4) {
+      let out = '';
+      for (let i = 0; i + 1 < bytes.length; i += 2) {
+        out += String.fromCharCode((bytes[i] << 8) | bytes[i + 1]);
+      }
+      return out;
+    }
+  }
+  return new TextDecoder('latin1').decode(bytes);
+}
+
+/**
+ * Varre TODOS os objetos indiretos e streams descomprimidos (não-imagem/não-fonte)
+ * do PDF via pdf-lib, decodificando strings literais e hexadecimais para detectar
+ * vazamentos em objetos órfãos ou streams FlateDecode.
+ */
+export function extractAllPdfStreamsText(pdfDoc: PDFDocument): string {
+  const chunks: string[] = [];
+  const latin1 = new TextDecoder('latin1');
+
+  for (const [, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFRawStream) {
+      const subtype = obj.dict.lookup(PDFName.of('Subtype'));
+      if (
+        subtype === PDFName.of('Image') ||
+        subtype === PDFName.of('Type1C') ||
+        subtype === PDFName.of('CIDFontType0C') ||
+        subtype === PDFName.of('OpenType') ||
+        obj.dict.has(PDFName.of('Length1'))
+      ) {
+        continue;
+      }
+
+      let decodedBytes: Uint8Array;
+      try {
+        decodedBytes = decodePDFRawStream(obj).decode();
+      } catch {
+        decodedBytes = obj.contents;
+      }
+
+      const raw = latin1.decode(decodedBytes);
+      chunks.push(raw);
+
+      const hexRe = /<([0-9A-Fa-f\s]{4,})>/g;
+      let hm: RegExpExecArray | null;
+      while ((hm = hexRe.exec(raw)) !== null) {
+        const txt = decodePdfHexBytes(hm[1]);
+        if (txt.trim()) chunks.push(txt);
+      }
+
+      const litRe = /\(((?:\\.|[^\\()])+)\)/g;
+      let lm: RegExpExecArray | null;
+      while ((lm = litRe.exec(raw)) !== null) {
+        const txt = lm[1].replace(/\\([()\\])/g, '$1');
+        if (txt.trim()) chunks.push(txt);
+      }
+    } else if (obj instanceof PDFString) {
+      chunks.push(obj.decodeText());
+    } else if (obj instanceof PDFHexString) {
+      chunks.push(obj.decodeText());
+    }
+  }
+
+  return chunks.join(' ');
+}
+
 // 3. AUTOAUDITORIA PÓS-GRAVAÇÃO OBRIGATÓRIA PARA PDF
 // ---------------------------------------------------------------------------
 
@@ -1331,6 +1428,27 @@ export async function auditRedactedPdf(
     }
   }
 
+  // Verificar ausência de dicionários /Type /Page órfãos (ex.: página tarjada arrastada por link interno)
+  const activePageRefs = new Set<string>(pages.map((p) => p.ref.toString()));
+  let orphanPageCount = 0;
+  for (const [ref, obj] of pdfLibDoc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFDict && obj.lookup(PDFName.of('Type')) === PDFName.of('Page')) {
+      if (!activePageRefs.has(ref.toString())) {
+        orphanPageCount++;
+      }
+    }
+  }
+  if (orphanPageCount > 0) {
+    issues.push({
+      severity: 'error',
+      sheet: 'Objetos PDF',
+      rule: 'PDF_ORPHAN_PAGE_LEAK',
+      message: `${orphanPageCount} objeto(s) /Type /Page órfão(s) detectado(s) fora da árvore ativa de páginas (possível vazamento de página tarjada).`,
+    });
+  }
+
+  const allStreamsText = extractAllPdfStreamsText(pdfLibDoc);
+
   // Verificar ausência de formulários interativos (/AcroForm) ou /JavaScript
   if (pdfLibDoc.catalog.get(PDFName.of('AcroForm'))) {
     issues.push({
@@ -1380,7 +1498,7 @@ export async function auditRedactedPdf(
     scanPos = endStreamIdx + 9;
   }
 
-  if (/mailto:/i.test(structuralLatin1)) {
+  if (/mailto:/i.test(structuralLatin1) || /mailto:/i.test(allStreamsText)) {
     issues.push({
       severity: 'error',
       sheet: 'Bytes PDF',
@@ -1452,10 +1570,10 @@ export async function auditRedactedPdf(
     // Em ambiente headless sem DOM/worker, seguimos com a inspeção estrutural + bytes brutos
   }
 
-  // Em páginas rasterizadas irreversivelmente, nenhum dado tarjado pode ser recuperável
-  const searchableCombined = allPagesRasterized
-    ? foldAscii(`${extractedRasterText} ${structuralLatin1}`)
-    : foldAscii(extractedRasterText);
+  // Varre camada textual, bytes estruturais e TODOS os streams descomprimidos (inclusive em tarjamento seletivo)
+  const searchableCombined = foldAscii(
+    `${extractedRasterText} ${allStreamsText} ${allPagesRasterized ? structuralLatin1 : ''}`
+  );
 
   for (const term of termsToCheck) {
     if (term.length >= 5 && searchableCombined.includes(term)) {
