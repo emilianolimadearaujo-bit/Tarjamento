@@ -770,6 +770,33 @@ function repairEmptyTableCellsRegex(xml: string): { xml: string; repaired: numbe
   return { xml: out, repaired };
 }
 
+const DOCX_ALT_TEXT_ATTR_LOCAL_NAMES = new Set(['descr', 'title', 'alt']);
+const DOCX_ALT_TEXT_ATTR_IN_TAG_RE =
+  /(\s(?:[A-Za-z0-9_-]+:)?(?:descr|title|alt)=)("([^"]*)"|'([^']*)')/gi;
+
+function extractAltTextAttributesFromXml(
+  rawXml: string
+): Array<{ attrName: string; value: string }> {
+  const results: Array<{ attrName: string; value: string }> = [];
+  const tagRe = /<(?!\?|!|\/)[^>]+>/g;
+  let tm: RegExpExecArray | null;
+  while ((tm = tagRe.exec(rawXml)) !== null) {
+    const tag = tm[0];
+    if (!/(?:descr|title|alt)=/i.test(tag)) continue;
+    DOCX_ALT_TEXT_ATTR_IN_TAG_RE.lastIndex = 0;
+    let am: RegExpExecArray | null;
+    while ((am = DOCX_ALT_TEXT_ATTR_IN_TAG_RE.exec(tag)) !== null) {
+      const attrName = am[1].trim().replace(/=$/, '');
+      const rawVal = am[3] ?? am[4] ?? '';
+      const decoded = sanitizeXml10(decodeXmlEntities(rawVal)).trim();
+      if (decoded) {
+        results.push({ attrName, value: decoded });
+      }
+    }
+  }
+  return results;
+}
+
 function processWordXmlPart(
   xmlText: string,
   removedHyperlinkRIds: Set<string>,
@@ -1138,6 +1165,33 @@ function processWordXmlPart(
             if (nextVal.length > 0) {
               tNode.setAttributeNS(XML_NS, 'xml:space', 'preserve');
             }
+          }
+        }
+      }
+
+      // 4.5) Tarjar atributos de texto alternativo (descr, title, o:title, alt) em desenhos/imagens/shapes
+      const allDomEls = Array.from(xmlDoc.getElementsByTagName('*'));
+      for (const el of allDomEls) {
+        if (!el.attributes || el.attributes.length === 0) continue;
+        for (const attr of Array.from(el.attributes)) {
+          const localAttr = (attr.localName || attr.name.split(':').pop() || '').toLowerCase();
+          if (!DOCX_ALT_TEXT_ATTR_LOCAL_NAMES.has(localAttr)) continue;
+          const attrText = sanitizeXml10(attr.value);
+          if (!attrText.trim()) continue;
+          const altRes = redactDocxParagraphText(attrText, {
+            profile: options.profile,
+            redactionMode: options.redactionMode,
+            barMask: options.barMask,
+            preserveInstitutionalPhones: options.preserveInstitutionalPhones,
+            discentePatterns: options.discentePatterns,
+            preservedDocenteSet: options.preservedDocenteSet,
+            customTerms: options.customTerms,
+            isDocenteDocument: options.isDocenteDocument,
+            isIndividualDiscenteDoc: options.isIndividualDiscenteDoc,
+          });
+          if (altRes.changed) {
+            attr.value = sanitizeXml10(altRes.redactedText);
+            redactedParagraphs++;
           }
         }
       }
@@ -1528,6 +1582,35 @@ function processWordXmlPart(
     xml = outXml;
   }
 
+  // 4.5) Tarjar atributos de texto alternativo (descr, title, o:title, alt) em desenhos/imagens/shapes
+  if (/(?:descr|title|alt)=/i.test(xml)) {
+    xml = xml.replace(/<(?!\?|!|\/)[^>]+>/g, (tag) => {
+      if (!/(?:descr|title|alt)=/i.test(tag)) return tag;
+      return tag.replace(
+        DOCX_ALT_TEXT_ATTR_IN_TAG_RE,
+        (fullAttr, prefix: string, _quoted: string, dblVal?: string, sglVal?: string) => {
+          const rawVal = dblVal ?? sglVal ?? '';
+          const decoded = sanitizeXml10(decodeXmlEntities(rawVal));
+          if (!decoded.trim()) return fullAttr;
+          const altRes = redactDocxParagraphText(decoded, {
+            profile: options.profile,
+            redactionMode: options.redactionMode,
+            barMask: options.barMask,
+            preserveInstitutionalPhones: options.preserveInstitutionalPhones,
+            discentePatterns: options.discentePatterns,
+            preservedDocenteSet: options.preservedDocenteSet,
+            customTerms: options.customTerms,
+            isDocenteDocument: options.isDocenteDocument,
+            isIndividualDiscenteDoc: options.isIndividualDiscenteDoc,
+          });
+          if (!altRes.changed) return fullAttr;
+          redactedParagraphs++;
+          return `${prefix}"${escapeXml(altRes.redactedText)}"`;
+        }
+      );
+    });
+  }
+
   // 5) Garantir que todo <w:tc> contenha ao menos um <w:p> direto após remoção de <w:del>
   const tcRepair = repairEmptyTableCellsRegex(xml);
   xml = tcRepair.xml;
@@ -1696,6 +1779,7 @@ export async function auditRedactedDocx(
     preserveInstitutionalPhones?: boolean;
     scrubMetadata?: boolean;
     modifiedByLabel?: string;
+    customTerms?: string[];
     redactedCellsCount: number;
     removedHyperlinksCount: number;
   }
@@ -1995,6 +2079,59 @@ export async function auditRedactedDocx(
 
       recentAuditParagraphs.push(pText.trim());
       if (recentAuditParagraphs.length > 2) recentAuditParagraphs.shift();
+    }
+
+    // 3.5) Varrer atributos de texto alternativo (descr, title, o:title, alt) em imagens/shapes/drawings
+    const foldedCustomTerms = (options.customTerms ?? [])
+      .map((t) => foldAscii(t.trim()))
+      .filter((t) => t.length >= 3);
+    for (const { attrName, value: altVal } of extractAltTextAttributesFromXml(rawXml)) {
+      const altReasons: string[] = [];
+      const altEmails = [
+        ...(altVal.match(new RegExp(EMAIL_RE.source, 'g')) ?? []),
+        ...(altVal.match(new RegExp(INCOMPLETE_EMAIL_RE.source, 'gi')) ?? []),
+      ];
+      if (altEmails.length > 0) altReasons.push(`e-mail (${altEmails[0]})`);
+      if (/mailto:/i.test(altVal)) altReasons.push('mailto:');
+      const altCpfs = altVal.match(new RegExp(CPF_FORMATTED_RE.source, 'g'));
+      if (altCpfs) altReasons.push(`CPF (${altCpfs[0]})`);
+      const altRgs = altVal.match(new RegExp(MG_AND_STATE_RG_RE.source, 'g'));
+      if (altRgs) altReasons.push(`RG (${altRgs[0]})`);
+      const altPhoneRe = new RegExp(PHONE_WITH_DDD_RE.source, PHONE_WITH_DDD_RE.flags);
+      let apm: RegExpExecArray | null;
+      while ((apm = altPhoneRe.exec(altVal)) !== null) {
+        if (!isPlausiblePhoneMatch(apm[0], altVal, apm.index)) continue;
+        if (preserveInstPhones && isInstitutionalPhoneAt(altVal, apm.index)) continue;
+        altReasons.push(`telefone (${apm[0]})`);
+        break;
+      }
+      if (blockedPatterns.length > 0) {
+        for (const pat of blockedPatterns) {
+          if (pat.kind !== 'full') continue;
+          const nr = new RegExp(pat.regex.source, pat.regex.flags);
+          const nm = nr.exec(altVal);
+          if (nm) {
+            altReasons.push(`nome discente ("${nm[0]}")`);
+            break;
+          }
+        }
+      }
+      if (foldedCustomTerms.length > 0) {
+        const foldedAlt = foldAscii(altVal);
+        const leakedCustom = foldedCustomTerms.find((ct) => foldedAlt.includes(ct));
+        if (leakedCustom) {
+          altReasons.push('termo manual protegido');
+        }
+      }
+      if (altReasons.length > 0) {
+        issues.push({
+          severity: 'error',
+          sheet: xmlPath,
+          cell: `@${attrName}`,
+          rule: 'DOCX_ALT_TEXT_LEAK',
+          message: `Dado sensível residual em texto alternativo (${attrName}): ${altReasons.join(', ')}.`,
+        });
+      }
     }
   }
 
@@ -2461,6 +2598,7 @@ export async function redactMemoriaVivaDocx(
     preserveInstitutionalPhones,
     scrubMetadata,
     modifiedByLabel,
+    customTerms: options.customTerms,
     redactedCellsCount: redactedParagraphsTotal,
     removedHyperlinksCount,
   });
