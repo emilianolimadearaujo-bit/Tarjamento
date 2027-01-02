@@ -1798,6 +1798,26 @@ export async function auditRedactedDocx(
     }
   }
 
+  // 2.6) Portoes A7 restantes: charts, activeX, control e media
+  for (const objPath of Object.keys(zip.files)) {
+    if (zip.files[objPath].dir) continue;
+    if (/^word\/(?:charts|activeX|control)\//i.test(objPath)) {
+      issues.push({
+        severity: 'error',
+        sheet: objPath,
+        rule: 'DOCX_CHART_OR_OBJECT_LEAK',
+        message: `Grafico ou objeto embutido nao auditavel detectado (${objPath}).`,
+      });
+    } else if (/^word\/media\//i.test(objPath)) {
+      issues.push({
+        severity: 'error',
+        sheet: objPath,
+        rule: 'DOCX_MEDIA_LEAK',
+        message: `Imagem/midia embutida detectada (${objPath}); revise manualmente antes de exportar.`,
+      });
+    }
+  }
+
   // 3) Varrer TODOS os XMLs de texto dentro de word/
   const wordXmlPaths = Object.keys(zip.files).filter(
     (p) =>
