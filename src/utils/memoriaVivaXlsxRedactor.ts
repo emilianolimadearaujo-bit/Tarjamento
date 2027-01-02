@@ -797,8 +797,8 @@ function hasSensitiveHyperlinkTarget(rawUrl: string): boolean {
   }
   return (
     SENSITIVE_URL_PARAM_RE.test(decoded) ||
-    RE_FULL_EMAIL.test(decoded) ||
-    RE_CPF_FORMATTED.test(decoded)
+    Boolean(decoded.match(RE_FULL_EMAIL)) ||
+    Boolean(decoded.match(RE_CPF_FORMATTED))
   );
 }
 
@@ -841,7 +841,7 @@ async function stripXlsxAuxiliaryArtifacts(zip: JSZip): Promise<void> {
           /<dataValidation\b[^>]*>[\s\S]*?<\/dataValidation>/gi,
           (dv) => {
             const hasLiteralList = /<formula1[^>]*>\s*(?:&quot;|")/i.test(dv);
-            if (hasLiteralList || RE_FULL_EMAIL.test(dv) || RE_CPF_FORMATTED.test(dv)) return '';
+            if (hasLiteralList || Boolean(dv.match(RE_FULL_EMAIL)) || Boolean(dv.match(RE_CPF_FORMATTED))) return '';
             return dv;
           }
         );
@@ -864,7 +864,7 @@ async function stripXlsxAuxiliaryArtifacts(zip: JSZip): Promise<void> {
             /<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/gi,
             (dn, attrs: string, body: string) => {
               if (/\bname="_xlnm\./i.test(attrs)) return dn;
-              if (/"|&quot;/.test(body) || RE_FULL_EMAIL.test(body) || RE_CPF_FORMATTED.test(body)) {
+              if (/"|&quot;/.test(body) || Boolean(body.match(RE_FULL_EMAIL)) || Boolean(body.match(RE_CPF_FORMATTED))) {
                 return '';
               }
               return dn;
@@ -1501,7 +1501,7 @@ export async function redactMemoriaVivaXlsx(
             } else if (currentFormSection === 'personal' && FORM_EMAIL_LABEL_RE.test(firstLine)) {
               RE_FULL_EMAIL.lastIndex = 0;
               if (
-                RE_FULL_EMAIL.test(restLines) &&
+                Boolean(restLines.match(RE_FULL_EMAIL)) &&
                 PUBLIC_INSTITUTIONAL_EMAIL_DOMAIN_RE.test(restLines) &&
                 !PERSONAL_WEBMAIL_DOMAIN_RE.test(restLines)
               ) {
@@ -1558,7 +1558,7 @@ export async function redactMemoriaVivaXlsx(
           const trimmedMail = textInput.trim();
           RE_FULL_EMAIL.lastIndex = 0;
           if (
-            RE_FULL_EMAIL.test(trimmedMail) &&
+            Boolean(trimmedMail.match(RE_FULL_EMAIL)) &&
             PUBLIC_INSTITUTIONAL_EMAIL_DOMAIN_RE.test(trimmedMail) &&
             !PERSONAL_WEBMAIL_DOMAIN_RE.test(trimmedMail)
           ) {
@@ -1890,6 +1890,109 @@ export async function auditRedactedXlsx(
         rule: 'EMAIL_LEAK_XML',
         message: `${totalLeaks} endereço(s) de e-mail residual(is) detectado(s) no XML interno (${path}).`,
       });
+    }
+  }
+
+  // 3.5) Portões A11: comentários, custom.xml, miniatura, objetos, abas ocultas, validações, definedNames e links com parâmetros
+  for (const path of Object.keys(zip.files)) {
+    if (zip.files[path].dir) continue;
+    if (/^xl\/(?:comments\d*\.xml|threadedComments\/|persons\/)/i.test(path)) {
+      issues.push({
+        severity: 'error',
+        sheet: path,
+        rule: 'XLSX_COMMENTS_LEAK',
+        message: `Comentário ou lista de autores residual detectada (${path}).`,
+      });
+    } else if (/^xl\/(?:embeddings|charts|activeX|externalLinks|pivotCache)\//i.test(path)) {
+      issues.push({
+        severity: 'error',
+        sheet: path,
+        rule: 'XLSX_EMBEDDED_OBJECT_LEAK',
+        message: `Objeto, gráfico, cache dinâmico ou vínculo externo não auditável detectado (${path}).`,
+      });
+    } else if (/^docProps\/thumbnail\./i.test(path)) {
+      issues.push({
+        severity: 'error',
+        sheet: path,
+        rule: 'XLSX_THUMBNAIL_LEAK',
+        message: `Miniatura residual detectada no pacote XLSX (${path}).`,
+      });
+    } else if (path.toLowerCase() === 'docprops/custom.xml') {
+      const cXml = await zip.file(path)!.async('string');
+      if (/<(?:[A-Za-z0-9_-]+:)?property\b/i.test(cXml)) {
+        issues.push({
+          severity: 'error',
+          sheet: path,
+          rule: 'XLSX_CUSTOM_PROPS_LEAK',
+          message: 'Propriedades personalizadas residuais detectadas em docProps/custom.xml.',
+        });
+      }
+    }
+  }
+
+  const wbAuditFile = zip.file('xl/workbook.xml');
+  if (wbAuditFile) {
+    const wbXml = await wbAuditFile.async('string');
+    if (ctx.profile === 'PUBLICO_ANONIMIZADO') {
+      const hiddenSheetRe = /<sheet\b[^>]*\bstate="(hidden|veryHidden)"[^>]*>/gi;
+      let hm: RegExpExecArray | null;
+      while ((hm = hiddenSheetRe.exec(wbXml)) !== null) {
+        const nameM = hm[0].match(/\bname="([^"]+)"/i);
+        issues.push({
+          severity: 'error',
+          sheet: nameM?.[1] ?? 'xl/workbook.xml',
+          rule: 'XLSX_HIDDEN_SHEET_LEAK',
+          message: `Aba oculta (${hm[1]}) detectada em cópia pública (${nameM?.[1] ?? 'sem nome'}); revise ou remova antes de exportar.`,
+        });
+      }
+    }
+    const defNameRe = /<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/gi;
+    let dm: RegExpExecArray | null;
+    while ((dm = defNameRe.exec(wbXml)) !== null) {
+      if (/\bname="_xlnm\./i.test(dm[1])) continue;
+      if (/"|&quot;/.test(dm[2]) || Boolean(dm[2].match(RE_FULL_EMAIL)) || Boolean(dm[2].match(RE_CPF_FORMATTED))) {
+        issues.push({
+          severity: 'error',
+          sheet: 'xl/workbook.xml',
+          rule: 'XLSX_DEFINED_NAME_LEAK',
+          message: 'Nome definido (definedName) com texto literal ou dado sensível residual em xl/workbook.xml.',
+        });
+      }
+    }
+  }
+
+  for (const path of xmlFiles) {
+    const content = await zip.file(path)!.async('string');
+    if (/^xl\/worksheets\/sheet\d+\.xml$/i.test(path) && /<dataValidation\b/i.test(content)) {
+      const dvRe = /<dataValidation\b[^>]*>[\s\S]*?<\/dataValidation>/gi;
+      let vm: RegExpExecArray | null;
+      while ((vm = dvRe.exec(content)) !== null) {
+        if (/<formula1[^>]*>\s*(?:&quot;|")/i.test(vm[0]) || Boolean(vm[0].match(RE_FULL_EMAIL)) || Boolean(vm[0].match(RE_CPF_FORMATTED))) {
+          issues.push({
+            severity: 'error',
+            sheet: path,
+            rule: 'XLSX_DATA_VALIDATION_LEAK',
+            message: `Validação de dados com lista literal ou dado sensível residual em ${path}.`,
+          });
+          break;
+        }
+      }
+    }
+    if (/^xl\/worksheets\/_rels\/.*\.rels$/i.test(path)) {
+      const relRe = /<Relationship\b[^>]*Target="([^"]+)"[^>]*>/gi;
+      let rm: RegExpExecArray | null;
+      while ((rm = relRe.exec(content)) !== null) {
+        if (!/hyperlink/i.test(rm[0])) continue;
+        const target = rm[1].replace(/&amp;/g, '&');
+        if (!/^mailto:/i.test(target) && hasSensitiveHyperlinkTarget(target)) {
+          issues.push({
+            severity: 'error',
+            sheet: path,
+            rule: 'XLSX_SENSITIVE_HYPERLINK_LEAK',
+            message: `Hyperlink externo com parâmetros sensíveis detectado em ${path}.`,
+          });
+        }
+      }
     }
   }
 
