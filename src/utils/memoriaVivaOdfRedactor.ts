@@ -467,10 +467,30 @@ async function scrubOdfMetaXmlInZip(zip: JSZip): Promise<void> {
       /<dc:description\b[^>]*>[\s\S]*?<\/dc:description>/gi,
       '<dc:description></dc:description>'
     )
+    .replace(/<dc:title\b[^>]*>[\s\S]*?<\/dc:title>/gi, '<dc:title></dc:title>')
+    .replace(/<dc:title\b[^>]*\/>/gi, '')
     .replace(/<meta:keyword\b[^>]*>[\s\S]*?<\/meta:keyword>/gi, '')
-    .replace(/<meta:user-defined\b[^>]*>[\s\S]*?<\/meta:user-defined>/gi, '');
+    .replace(/<meta:user-defined\b[^>]*>[\s\S]*?<\/meta:user-defined>/gi, '')
+    .replace(/<meta:user-defined\b[^>]*\/>/gi, '');
 
   zip.file(metaPath, ensureXmlDeclaration(sanitizeXml10(metaXml)), { createFolders: false });
+}
+
+async function stripOdfThumbnailsInZip(zip: JSZip): Promise<void> {
+  const thumbPaths = Object.keys(zip.files).filter(
+    (k) => !zip.files[k].dir && /^Thumbnails\//i.test(k)
+  );
+  if (thumbPaths.length === 0) return;
+  for (const tp of thumbPaths) zip.remove(tp);
+  const manifestPath = findZipPathCaseInsensitive(zip, 'META-INF/manifest.xml');
+  if (manifestPath) {
+    const manifestXml = await zip.file(manifestPath)!.async('string');
+    const cleaned = manifestXml.replace(
+      /<manifest:file-entry\b[^>]*manifest:full-path="Thumbnails(?:\/[^"]*)?"[^>]*(?:\/>|>[\s\S]*?<\/manifest:file-entry>)/gi,
+      ''
+    );
+    zip.file(manifestPath, ensureXmlDeclaration(sanitizeXml10(cleaned)), { createFolders: false });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1258,6 +1278,51 @@ export async function auditRedactedOdf(
     }
   }
 
+  if (scrubMeta) {
+    const metaPathA9 = findZipPathCaseInsensitive(zip, 'meta.xml');
+    if (metaPathA9) {
+      const metaXmlA9 = await zip.file(metaPathA9)!.async('string');
+      if (/<meta:user-defined\b/i.test(metaXmlA9)) {
+        issues.push({
+          severity: 'error',
+          sheet: 'meta.xml',
+          rule: 'ODF_USER_DEFINED_META_LEAK',
+          message: 'Propriedade personalizada (<meta:user-defined>) residual em meta.xml.',
+        });
+      }
+      const titleM = metaXmlA9.match(/<dc:title\b[^>]*>([\s\S]*?)<\/dc:title>/i);
+      if (titleM && decodeXmlEntities(titleM[1]).trim().length > 0) {
+        issues.push({
+          severity: 'error',
+          sheet: 'meta.xml',
+          rule: 'ODF_TITLE_META_LEAK',
+          message: 'Campo dc:title residual detectado em meta.xml.',
+        });
+      }
+    }
+    for (const tp of Object.keys(zip.files)) {
+      if (!zip.files[tp].dir && /^Thumbnails\//i.test(tp)) {
+        issues.push({
+          severity: 'error',
+          sheet: tp,
+          rule: 'ODF_THUMBNAIL_LEAK',
+          message: `Miniatura residual detectada no pacote ODF (${tp}).`,
+        });
+      }
+    }
+  }
+
+  for (const objPath of Object.keys(zip.files)) {
+    if (!zip.files[objPath].dir && /^(?:Object(?:\s*\d+)?|ObjectReplacements)\//i.test(objPath)) {
+      issues.push({
+        severity: 'error',
+        sheet: objPath,
+        rule: 'ODF_EMBEDDED_OBJECT_LEAK',
+        message: `Objeto embutido nao auditavel detectado no pacote ODF (${objPath}).`,
+      });
+    }
+  }
+
   return {
     passed: !issues.some((i) => i.severity === 'error'),
     profile: options.profile,
@@ -1395,6 +1460,7 @@ export async function redactMemoriaVivaOdf(
 
   if (options.scrubMetadata !== false) {
     await scrubOdfMetaXmlInZip(zip);
+    await stripOdfThumbnailsInZip(zip);
   }
 
   const outputBytes = await repackOdfZipCleanUint8Array(zip, format);
