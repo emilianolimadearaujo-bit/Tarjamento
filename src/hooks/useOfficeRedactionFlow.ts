@@ -56,6 +56,7 @@ import {
 } from '../utils/memoriaVivaXlsxRedactor';
 import { detectIndividualCadastralForm } from '../utils/wordCadastralRules';
 import { auditPdfBinaryArtifact } from '../utils/pdfBinaryAudit';
+import { auditOutput } from '../security/outputAudit';
 
 export function triggerDownload(
   bytes: Uint8Array | string,
@@ -791,6 +792,33 @@ export function useOfficeRedactionFlow({
         ));
       const outName =
         verifiedSuggestedFileName ?? buildRedactedFileName(doc.fileName, profileId, doc.format);
+
+      const effectiveOutFormat = getExportFormat(doc.format);
+      const auditableFormats = new Set(['xlsx','docx','pptx','ods','odt','odp','csv','rtf','html','htm','txt','md']);
+      if (auditableFormats.has(effectiveOutFormat)) {
+        const forbiddenTerms = Array.from(new Set([
+          ...customTerms,
+          ...manualSpans.map((sp) => sp.text.trim()).filter((t) => t.length >= 2),
+          ...(verifiedDiscenteNamesRef.current.length > 0
+            ? verifiedDiscenteNamesRef.current
+            : parsedAuxDiscenteNames),
+          ...parsedAuxDiscenteNames,
+        ]));
+        const outAudit = await auditOutput({
+          bytes: redactedBytes,
+          forbidden: forbiddenTerms,
+        });
+        if (!outAudit.passed) {
+          const sample = outAudit.leaks
+            .slice(0, 4)
+            .map((l) => `${l.kind} (${l.part})`)
+            .join(' | ');
+          throw new Error(
+            `Auditoria independente da saída falhou (${outAudit.leaks.length} vazamento(s)): ${sample}. Exportação bloqueada.`
+          );
+        }
+      }
+
       triggerDownload(redactedBytes, outName, getMimeType(doc.format, doc.fileName));
       setExportModalOpen(false);
       setStatusNotice(

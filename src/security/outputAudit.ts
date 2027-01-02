@@ -53,9 +53,11 @@ function scan(part: string, raw: string, input: OutputAuditInput): Leak[] {
       if (isValidCpfDigits(digits) && !allowed.has(m)) leaks.add('cpf');
     }
   }
+  const INSTITUTIONAL_EMAIL_RE = /@(?:[a-z0-9-]+\.)*(?:ufmg\.br|uemg\.br|fnde\.gov\.br|mec\.gov\.br|gov\.br|edu\.br)$/i;
   for (const v of views) {
     for (const m of v.match(RE_EMAIL_LOOSE) ?? []) {
-      if (!allowed.has(m)) leaks.add('email');
+      const normalizedMail = m.replace(/\s+/g, '');
+      if (!allowed.has(m) && !allowed.has(normalizedMail) && !INSTITUTIONAL_EMAIL_RE.test(normalizedMail)) leaks.add('email');
     }
   }
   return [...leaks].map((kind) => ({ part, kind }));
