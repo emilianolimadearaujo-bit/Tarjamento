@@ -133,6 +133,23 @@ export async function auditPdfBinaryArtifact(
         .join(' ');
       pageTexts.push(text);
       extractedChars += text.length;
+
+      const annotations = await page.getAnnotations().catch(() => []);
+      for (const a of annotations) {
+        const anyA = a as Record<string, unknown>;
+        const fieldVal = typeof anyA.fieldValue === 'string' ? anyA.fieldValue.trim() : '';
+        const contentsObj = anyA.contentsObj as { str?: unknown } | undefined;
+        const contents = typeof contentsObj?.str === 'string' ? contentsObj.str.trim() : '';
+        const titleObj = anyA.titleObj as { str?: unknown } | undefined;
+        const title = typeof titleObj?.str === 'string' ? titleObj.str.trim() : '';
+        if (fieldVal || contents || title) {
+          leaks.push({
+            kind: 'annotation',
+            page: p,
+            sample: samplePreview(fieldVal || contents || title),
+          });
+        }
+      }
     }
 
     const foldedPages = pageTexts.map(foldAscii);
