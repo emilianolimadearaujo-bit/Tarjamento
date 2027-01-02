@@ -87,6 +87,20 @@ export function usePdfRedactionFlow({
   // Step 2 of PDF export: triggered explicitly when researcher clicks "Gerar PDF Tarjado"
   const handleRunPdfBurn = () => {
     if (!pdfSession) return;
+    if (!pdfSession.hasTextLayer) {
+      const approvedBoxes = pdfBoxes.filter((b) => b.approved);
+      const pagesWithBox = new Set(approvedBoxes.map((b) => b.pageIndex));
+      const missingPages: number[] = [];
+      for (let i = 0; i < pdfSession.pageCount; i++) {
+        if (!pagesWithBox.has(i)) missingPages.push(i + 1);
+      }
+      if (missingPages.length > 0) {
+        setPdfExportError(
+          `PDF sem camada de texto (digitalizado). Para exportar, e necessario ao menos uma tarja aprovada em cada pagina. Paginas sem tarja: ${missingPages.join(', ')}.`
+        );
+        return;
+      }
+    }
     const runId = ++pdfExportRunIdRef.current;
     const plannedRasterPages = new Set(
       pdfBoxes.filter((b) => b.approved).map((b) => b.pageIndex)
