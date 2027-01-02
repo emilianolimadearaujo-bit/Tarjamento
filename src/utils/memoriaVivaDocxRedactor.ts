@@ -1745,11 +1745,64 @@ export async function auditRedactedDocx(
         )
       : [];
 
+  // 2.5) Portões A7: embeddings, miniaturas, docProps/custom.xml, SmartArt e customXml
+  for (const embPath of Object.keys(zip.files)) {
+    if (!zip.files[embPath].dir && /^word\/embeddings\//i.test(embPath)) {
+      issues.push({
+        severity: 'error',
+        sheet: embPath,
+        rule: 'DOCX_EMBEDDED_OBJECT_LEAK',
+        message: `Objeto ou planilha embutida não auditável detectada (${embPath}).`,
+      });
+    }
+  }
+  if (scrubMeta) {
+    for (const tp of Object.keys(zip.files)) {
+      if (!zip.files[tp].dir && /^docProps\/thumbnail\./i.test(tp)) {
+        issues.push({
+          severity: 'error',
+          sheet: tp,
+          rule: 'DOCX_THUMBNAIL_LEAK',
+          message: `Miniatura residual detectada no pacote DOCX (${tp}).`,
+        });
+      }
+    }
+    const customPropsAuditPath = findZipPathCaseInsensitive(zip, 'docProps/custom.xml');
+    if (customPropsAuditPath) {
+      const cXml = await zip.file(customPropsAuditPath)!.async('string');
+      if (/<(?:[A-Za-z0-9_-]+:)?property\b/i.test(cXml)) {
+        issues.push({
+          severity: 'error',
+          sheet: customPropsAuditPath,
+          rule: 'DOCX_CUSTOM_PROPS_LEAK',
+          message: 'Propriedades personalizadas residuais detectadas em docProps/custom.xml.',
+        });
+      }
+    }
+  }
+  const extraXmlPaths = Object.keys(zip.files).filter(
+    (p) => !zip.files[p].dir && /^(?:word\/diagrams\/|customXml\/).*\.xml$/i.test(p)
+  );
+  for (const xp of extraXmlPaths) {
+    const rawExtra = await zip.file(xp)!.async('string');
+    const plainExtra = rawExtra.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    const hasCpf = /\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b/.test(plainExtra);
+    const hasEmail = /[A-Za-z0-9._%+-]+@(?!.*(?:\.gov\.br|\.ufmg\.br|\.uemg\.br|\.edu\.br))[A-Za-z0-9.-]+\.[A-Za-z]{2,}/i.test(plainExtra);
+    if (hasCpf || hasEmail) {
+      issues.push({
+        severity: 'error',
+        sheet: xp,
+        rule: 'DOCX_SMARTART_OR_CUSTOMXML_LEAK',
+        message: `Dado sensível (CPF/e-mail) detectado em ${xp}.`,
+      });
+    }
+  }
+
   // 3) Varrer TODOS os XMLs de texto dentro de word/
   const wordXmlPaths = Object.keys(zip.files).filter(
     (p) =>
       !zip.files[p].dir &&
-      /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i.test(p)
+      /^word\/(?:(?:glossary\/)?(?:document|header\d*|footer\d*|footnotes|endnotes|comments))\.xml$/i.test(p)
   );
 
   for (const xmlPath of wordXmlPaths) {
@@ -2205,7 +2258,7 @@ export async function redactMemoriaVivaDocx(
   // 3) Varrer e tarjar TODOS os XMLs de texto (document, header*, footer*, footnotes, endnotes, comments, ou qualquer owner de .rels)
   const targetXmlPaths = Object.keys(zip.files).filter((p) => {
     if (zip.files[p].dir) return false;
-    if (/^word\/(?:document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/i.test(p)) {
+    if (/^word\/(?:(?:glossary\/)?(?:document|header\d*|footer\d*|footnotes|endnotes|comments))\.xml$/i.test(p)) {
       return true;
     }
     return removedRIdsByXmlPathLower.has(p.toLowerCase());
@@ -2328,6 +2381,35 @@ export async function redactMemoriaVivaDocx(
     if (appPath) {
       const appXml = await zip.file(appPath)!.async('string');
       zip.file(appPath, scrubAppXml(sanitizeXml10(appXml)));
+    }
+    const customPropsPath = findZipPathCaseInsensitive(zip, 'docProps/custom.xml');
+    if (customPropsPath) {
+      zip.file(
+        customPropsPath,
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"></Properties>'
+      );
+    }
+    const thumbPaths = Object.keys(zip.files).filter(
+      (k) => !zip.files[k].dir && /^docProps\/thumbnail\./i.test(k)
+    );
+    if (thumbPaths.length > 0) {
+      for (const tp of thumbPaths) zip.remove(tp);
+      const rootRelsPath = findZipPathCaseInsensitive(zip, '_rels/.rels');
+      if (rootRelsPath) {
+        const rootRels = await zip.file(rootRelsPath)!.async('string');
+        zip.file(
+          rootRelsPath,
+          rootRels.replace(/<Relationship\b[^>]*Target="[^"]*thumbnail\.[^"]*"[^>]*\/>/gi, '')
+        );
+      }
+      const ctPath = findZipPathCaseInsensitive(zip, '[Content_Types].xml');
+      if (ctPath) {
+        const ctXml = await zip.file(ctPath)!.async('string');
+        zip.file(
+          ctPath,
+          ctXml.replace(/<Override\b[^>]*PartName="\/docProps\/thumbnail\.[^"]*"[^>]*\/>/gi, '')
+        );
+      }
     }
   }
 
