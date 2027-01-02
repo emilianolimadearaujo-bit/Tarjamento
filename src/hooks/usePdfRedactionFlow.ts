@@ -16,6 +16,7 @@ import {
 } from '../utils/memoriaVivaPdfRedactor';
 import type { RedactionProfile } from '../utils/memoriaVivaXlsxRedactor';
 import { triggerDownload } from './useOfficeRedactionFlow';
+import { auditPdfBinaryArtifact } from '../utils/pdfBinaryAudit';
 
 export interface UsePdfRedactionFlowOptions {
   memoriaVivaProfile: RedactionProfile;
@@ -237,8 +238,27 @@ export function usePdfRedactionFlow({
     setPdfVerifying(false);
   };
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     if (!pdfExportResult || !pdfExportResult.audit.passed) return;
+    setPdfExportError(null);
+    try {
+      const audit = await auditPdfBinaryArtifact(pdfExportResult.bytes, {});
+      if (!audit.passed) {
+        const sample = audit.leaks
+          .slice(0, 3)
+          .map((l) => `${l.kind}${l.page ? ` (pág. ${l.page})` : ''}: ${l.sample}`)
+          .join(' | ');
+        setPdfExportError(
+          `Auditoria binária do PDF falhou (${audit.leaks.length} vazamento(s)): ${sample}. Exportação bloqueada.`
+        );
+        return;
+      }
+    } catch (err) {
+      setPdfExportError(
+        err instanceof Error ? err.message : 'Falha na auditoria binária do PDF.'
+      );
+      return;
+    }
     triggerDownload(
       pdfExportResult.bytes,
       pdfExportResult.suggestedFileName,
