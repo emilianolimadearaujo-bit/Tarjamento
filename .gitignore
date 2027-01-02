@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Production build output
+dist/
+
+# AI Studio & local tool artifacts
+.aistudio/
+.playwright-cli/
+
+# Environment & local logs
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store

@@ -1,5 +1,8 @@
 {
-  "name": "Tarja Acadêmica BR",
-  "description": "Análise e tarjamento espelhado de dados sensíveis em documentos Office (.docx, .xlsx, .pptx, .odt) conforme LGPD, CEP/CONEP e revisão duplo-cega.",
-  "requestFramePermissions": []
+  "name": "Programa Memória Viva — Tarjamento e Anonimização Documental (UEMG/UFMG)",
+  "description": "Sistema 100% local no navegador para curadoria, tarjamento irreversível, OCR local e emissão de Certidão Técnica (LGPD, LAI e ECA) em documentos Office, OpenDocument, PDF e imagens.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

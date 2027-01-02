@@ -176,7 +176,7 @@ test('applyRedactionsToText supports bar, label, and pseudonym styles without le
 
 test('detectInText catches tricky Brazilian RGs, phones (9 XXXX-XXXX, 0XX, no DDD), multiple emails, Unicode dashes, and inline addresses', () => {
   const tricky = [
-    'Contatos: maria@usp.br, joão.silva@gmail.com, mailto:terceiro@hotmail.com.br e quarto @yahoo.com.br',
+    'Contatos: maria@usp.br, joão.silva@gmail.com, mailto:terceiro@hotmail.com.br e quarto@yahoo.com.br (não são @fae.ufmg.br)',
     'Telefones: (11) 9 8765-4321 / (011) 98765–4321 / (21)-99123-4567 / 98877-6655 / 3245-6789 / 1132456789',
     'Documentos: Cédula de Identidade 1.234.567, RG (SSP/SP): 12.345.678–9, 4567890 SSP/GO, MG 14.555.222, 23.456.789',
     'Endereço: Rua das Acácias, 45, Centro - RG: 55.666.777-8 - Tel: (31) 9 9123-4567 - E-mail: quinto@ufmg.br',
@@ -186,11 +186,12 @@ test('detectInText catches tricky Brazilian RGs, phones (9 XXXX-XXXX, 0XX, no DD
   const matches = detectInText(tricky);
   const has = (sub: string) => matches.some((m) => m.matchedText.includes(sub));
 
-  // Multiple emails including accented & spaced
+  // Multiple emails including accented & mailto; prose before bare @domain MUST NOT be corrupted
   assert.ok(has('maria@usp.br'), 'email 1');
   assert.ok(has('joão.silva@gmail.com'), 'email 2 (accented)');
   assert.ok(has('terceiro@hotmail.com.br'), 'email 3 (mailto)');
-  assert.ok(has('quarto @yahoo.com.br'), 'email 4 (spaced @)');
+  assert.ok(has('quarto@yahoo.com.br'), 'email 4 (attached @)');
+  assert.ok(!has('são @fae.ufmg.br'), 'prose word before bare @domain must NEVER be swallowed');
   assert.ok(has('quinto@ufmg.br'), 'email 5 (same line after Endereço:)');
 
   // Tricky phones
@@ -351,5 +352,112 @@ test('Audit regressions: JSON report never leaks custom terms, neighbor rowLabel
     'contact',
     'Tel cell beside "RG: 99.888.777-6" must stay categorized as contact, not rg_doc'
   );
+
+  // 5. Stacked key:value paragraphs must NEVER bleed previous line's label onto next line
+  const stackedDoc: ParsedDocument = {
+    fileName: 'ficha.txt',
+    format: 'txt',
+    sizeBytes: 200,
+    metadata: {},
+    originalBytes: new Uint8Array(),
+    sections: [
+      {
+        id: 's1',
+        title: 'Ficha',
+        blocks: [
+          { kind: 'paragraph', id: 'l1', text: 'CPF: 52998224725' },
+          { kind: 'paragraph', id: 'l2', text: 'RG: 12.345.678-9 SSP/SP' },
+          { kind: 'paragraph', id: 'l3', text: 'Telefone: (11) 9 8765-4321' },
+          { kind: 'paragraph', id: 'l4', text: 'E-mail: joao.pereira@usp.br' },
+          { kind: 'paragraph', id: 'l5', text: 'Endereço: Rua Augusta, 1420, CEP 01304001' },
+          { kind: 'paragraph', id: 'l6', text: 'Nota Final: 9,4' },
+        ],
+      },
+    ],
+  };
+  const stackedFindings = analyzeDocument(stackedDoc, 'lgpd_ethics');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l1')?.category, 'cpf');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l2')?.category, 'rg_doc');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l2')?.matchedText, '12.345.678-9 SSP/SP');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l3')?.category, 'contact');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l3')?.matchedText, '(11) 9 8765-4321');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l4')?.category, 'contact');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l4')?.matchedText, 'joao.pereira@usp.br');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l5')?.category, 'address');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l6')?.category, 'grades');
+  assert.equal(stackedFindings.find((f) => f.unitId === 'l6')?.matchedText, '9,4');
 });
+
+test('detectInText distinguishes confirmed (alta) vs uncertain/review (média) findings', () => {
+  const sample =
+    'CPF válido 529.982.247-25, sequência 123.456.789-00, RG solto 38.492.110-7, ramal 3245-6789, data 14/05/1992 e Protocolo nº 84729103.';
+  const matches = detectInText(sample);
+
+  const byText = (t: string) => matches.find((m) => m.matchedText === t);
+  assert.equal(byText('529.982.247-25')?.confidence, 'alta');
+  assert.equal(byText('123.456.789-00')?.confidence, 'média');
+  assert.equal(byText('38.492.110-7')?.confidence, 'média');
+  assert.equal(byText('3245-6789')?.confidence, 'média');
+  assert.equal(byText('14/05/1992')?.confidence, 'média');
+  assert.equal(byText('84729103')?.confidence, 'média');
+});
+
+test('detectInText catches all sequential phone numbers (num1 / num2 / num3) across slash, comma, space, unformatted, glued DDD, and legacy 8-digit formats', () => {
+  const cases: Array<[string, string[]]> = [
+    ['98765-4321/99888-7766', ['98765-4321', '99888-7766']],
+    ['(11) 98765-4321/99888-7766', ['(11) 98765-4321', '99888-7766']],
+    ['(11) 98765-4321 / 998887766', ['(11) 98765-4321', '998887766']],
+    ['(11) 3245-6789/3245-6790', ['(11) 3245-6789', '3245-6790']],
+    ['Tel: 32456789 / 32456790 / 987654321', ['32456789', '32456790', '987654321']],
+    ['Tel: (11) 98765-4321 / 9876-5432 / 8877-6655', ['(11) 98765-4321', '9876-5432', '8877-6655']],
+    ['Tel: (11) 98765-4321 (WhatsApp) / 998887766 (recado)', ['(11) 98765-4321', '998887766']],
+    ['1198765-4321 / 1199888-7766', ['1198765-4321', '1199888-7766']],
+    ['(11) 9876-5432 / (11) 8877-6655', ['(11) 9876-5432', '(11) 8877-6655']],
+    ['9876-5432 / 8877-6655', ['9876-5432', '8877-6655']],
+    ['3245-6789/6790/6791', ['3245-6789', '6790', '6791']],
+    ['Contato: 99123-4567/99234-5678/99345-6789', ['99123-4567', '99234-5678', '99345-6789']],
+    ['98765.4321 / 99888.7766', ['98765.4321', '99888.7766']],
+    ['Tel: 9988-7766 / 8877-6655 / 7766-5544', ['9988-7766', '8877-6655', '7766-5544']],
+    ['(61) 3333-4444 / 9999-8888 / 8123-4567', ['(61) 3333-4444', '9999-8888', '8123-4567']],
+    ['987654321/998887766', ['987654321', '998887766']],
+    ['Tel: 987654321/998887766/977776666', ['987654321', '998887766', '977776666']],
+    ['Telefone residencial: 32456789 / Celular 2: 998887766', ['32456789', '998887766']],
+    ['Tel 1: 32456789 / Tel 2: 987654321', ['32456789', '987654321']],
+  ];
+
+  for (const [sample, expected] of cases) {
+    const contacts = detectInText(sample)
+      .filter((m) => m.category === 'contact')
+      .map((m) => m.matchedText);
+    assert.deepEqual(
+      contacts,
+      expected,
+      `Failed sequential phone detection for: "${sample}"`
+    );
+  }
+});
+
+test('sequential phone detection avoids false positives on year ranges, ORCIDs, CNPJs, CEPs, laws, and valid CPFs', () => {
+  const safeText =
+    'Período 2018-2024 e 1990-1998. Lei nº 13.709/2018 e Resolução 466/2012. CNPJ 12.345.678/0001-99. ORCID 0000-0002-1825-0097. CEP 01304-001. Tel: (11) 98765-4321 / 52998224725.';
+  const matches = detectInText(safeText);
+  const contacts = matches.filter((m) => m.category === 'contact').map((m) => m.matchedText);
+
+  assert.deepEqual(contacts, ['(11) 98765-4321']);
+  assert.ok(
+    matches.some((m) => m.category === 'cpf' && m.matchedText === '52998224725'),
+    'valid CPF after phone slash must remain categorized as cpf'
+  );
+  assert.ok(
+    !matches.some((m) => m.matchedText === '2018-2024' || m.matchedText === '1990-1998'),
+    'year ranges must not be flagged as phone numbers'
+  );
+  assert.ok(
+    !matches.some((m) => m.matchedText.includes('0001-99')),
+    'CNPJ suffix must not be flagged as phone number'
+  );
+});
+
+
+
 

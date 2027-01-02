@@ -1,8 +1,16 @@
+import type { LegalRedactionCategory } from '../utils/legalRedactionCatalog';
+
 export type SupportedFormat =
   | 'docx'
+  | 'doc'
   | 'xlsx'
+  | 'xls'
   | 'pptx'
+  | 'ppt'
+  | 'rtf'
   | 'odt'
+  | 'ods'
+  | 'odp'
   | 'csv'
   | 'html'
   | 'txt'
@@ -21,9 +29,14 @@ export type SensitiveCategory =
   | 'academic_id'
   | 'custom';
 
-export type NormProfileId = 'lgpd_ethics' | 'double_blind' | 'open_data';
+export type NormProfileId =
+  | 'memoria_viva_interno'
+  | 'memoria_viva_publico'
+  | 'lgpd_ethics'
+  | 'double_blind'
+  | 'open_data';
 
-export type RedactionStyle = 'bar' | 'label' | 'pseudonym';
+export type RedactionStyle = 'legal' | 'bar' | 'label' | 'pseudonym';
 
 export interface TextRunStyle {
   bold?: boolean;
@@ -57,6 +70,8 @@ export interface TableCellData {
   columnHeader?: string;
   /** Label from the cell immediately to the left (for key-value forms/tables in Word/Excel) */
   rowLabel?: string;
+  /** External hyperlink URL attached to this spreadsheet cell (if any) */
+  hyperlinkUrl?: string;
   xmlRef?: {
     zipPath: string;
     paragraphIndex?: number;
@@ -117,6 +132,12 @@ export interface Finding {
   pseudonymTag: string;
   /** Present when this finding was created by direct user text selection */
   manualSpanId?: string;
+  /** Optional fixed override text (e.g. "[LISTA OCULTADA: LGPD Art. 6º III e Art. 46 — Contatos em Massa]") */
+  customReplacement?: string;
+  /** Marks findings flagged as institutional/faculty governance review */
+  institutionalReview?: boolean;
+  /** Standardized LGPD/LAI category for legal redaction identifiers */
+  legalCategory?: LegalRedactionCategory;
 }
 
 export interface ManualRedactionSpan {

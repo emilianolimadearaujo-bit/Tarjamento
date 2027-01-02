@@ -1,349 +1,194 @@
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import {
-  CheckCircle2,
-  Download,
-  FileSpreadsheet,
-  FileText,
-  Link2,
-  Presentation,
-  Upload,
+  AlertTriangle, AlignVerticalJustifyCenter, ArrowLeft, BookOpen, CheckCircle2,
+  Columns2, Download, Link2, PanelLeft, Rows2, Upload, X,
 } from 'lucide-react';
 import { AuditSidebar } from './components/AuditSidebar';
+import { CreditosTab } from './components/CreditosTab';
 import { ExportModal } from './components/ExportModal';
+import { GuideModal } from './components/GuideModal';
+import { HomeLauncher } from './components/HomeLauncher';
+import { ImageExportModal } from './components/ImageExportModal';
+import { ImageRedactionWorkspace } from './components/ImageRedactionWorkspace';
+import { MemoriaVivaBrandHeader } from './components/MemoriaVivaBrand';
 import { MirroredDocumentView } from './components/MirroredDocumentView';
 import { NormsModal } from './components/NormsModal';
-import {
-  analyzeDocument,
-  applyRedactionsToText,
-  buildAuditReport,
-  NORM_PROFILES,
-} from './engine/detector';
-import {
-  buildRedactedFileName,
-  exportRedactedDocument,
-  getMimeType,
-  parseDocumentBytes,
-} from './engine/office';
-import {
-  loadSampleDocumentBytes,
-  SAMPLE_DOCUMENTS,
-  type SampleDocumentInfo,
-} from './engine/samples';
-import type {
-  Finding,
-  ManualRedactionSpan,
-  NormProfileId,
-  ParsedDocument,
-  RedactionStyle,
-  SensitiveCategory,
-} from './engine/types';
+import { PdfExportModal } from './components/PdfExportModal';
+import { PdfRedactionWorkspace } from './components/PdfRedactionWorkspace';
+import { NORM_PROFILES } from './engine/detector';
+import { inspectLegacyBinaryOffice } from './engine/legacyOffice';
+import { getExportFormat } from './engine/office';
+import type { NormProfileId, RedactionStyle } from './engine/types';
+import { useImageRedactionFlow } from './hooks/useImageRedactionFlow';
+import { formatFileSize, useOfficeRedactionFlow } from './hooks/useOfficeRedactionFlow';
+import { usePdfRedactionFlow } from './hooks/usePdfRedactionFlow';
+import { UI_LEGAL_NOTICES } from './utils/legalRedactionCatalog';
+import { detectMemoriaVivaFileKind } from './utils/memoriaVivaFileRouter';
+import { getUnsupportedImageMessage } from './utils/memoriaVivaImageRedactor';
+import type { RedactionProfile } from './utils/memoriaVivaXlsxRedactor';
 
-function triggerDownload(bytes: Uint8Array | string, fileName: string, mime: string) {
-  const blobPart: BlobPart =
-    typeof bytes === 'string'
-      ? bytes
-      : new Uint8Array(bytes).buffer;
-  const blob = new Blob([blobPart], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
+const READING_MODES = [
+  { id: 'single' as const, label: 'Leitura única', title: 'Folha única ampla para leitura confortável sem dividir a atenção', Icon: BookOpen },
+  { id: 'side-by-side' as const, label: 'Espelhado', title: 'Comparação lado a lado entre original e tarjado', Icon: Columns2 },
+  { id: 'stacked' as const, label: 'Empilhado', title: 'Comparação empilhada (cima e baixo — ideal para tabelas largas)', Icon: Rows2 },
+];
+
+const REDACTION_STYLES = [
+  { id: 'legal' as const, label: 'Etiqueta LGPD' },
+  { id: 'bar' as const, label: 'Tarja' },
+  { id: 'pseudonym' as const, label: 'Pseudônimo' },
+];
+
+const PRIMARY_CTA_CLASS =
+  'inline-flex items-center gap-2 rounded-lg bg-[#1E4635] text-[#FBF9F4] px-4 py-2 text-xs font-medium hover:bg-[#163628] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E4635] transition-colors whitespace-nowrap shrink-0 cursor-pointer';
 
 export default function App() {
-  const [doc, setDoc] = useState<ParsedDocument | null>(null);
-  const [findings, setFindings] = useState<Finding[]>([]);
-  const [activeSampleId, setActiveSampleId] = useState<SampleDocumentInfo['id'] | null>(
-    'ata_docx'
-  );
-  const [profileId, setProfileId] = useState<NormProfileId>('lgpd_ethics');
-  const [redactionStyle, setRedactionStyle] = useState<RedactionStyle>('bar');
+  const [profileId, setProfileId] = useState<NormProfileId>('memoria_viva_publico');
+  const [redactionStyle, setRedactionStyle] = useState<RedactionStyle>('legal');
   const [scrubMetadata, setScrubMetadata] = useState<boolean>(true);
-  const [syncScroll, setSyncScroll] = useState<boolean>(true);
-  const [selectedCategory, setSelectedCategory] = useState<SensitiveCategory | 'all'>(
-    'all'
-  );
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
-  const [customTerms, setCustomTerms] = useState<string[]>([]);
-  const [manualSpans, setManualSpans] = useState<ManualRedactionSpan[]>([]);
-  const [mobileTab, setMobileTab] = useState<'original' | 'redacted' | 'audit'>(
-    'redacted'
-  );
-
-  const [loading, setLoading] = useState<boolean>(true);
+  const [preserveInstitutionalPhones, setPreserveInstitutionalPhones] = useState<boolean>(true);
+  const [hideObservationsInPublic, setHideObservationsInPublic] = useState<boolean>(false);
+  const [studentRedactionDowngradeWarning, setStudentRedactionDowngradeWarning] = useState<boolean>(false);
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
   const [normsModalOpen, setNormsModalOpen] = useState<boolean>(false);
-  const [exporting, setExporting] = useState<boolean>(false);
+  const [guideModalOpen, setGuideModalOpen] = useState<boolean>(false);
+  const [showCredits, setShowCredits] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const clearNonOfficeRef = useRef<() => void>(() => {});
+  const clearImageRef = useRef<() => void>(() => {});
 
-  const loadParsedDocument = async (
-    bytes: Uint8Array,
-    fileName: string,
-    targetProfile: NormProfileId,
-    sampleId: SampleDocumentInfo['id'] | null
-  ) => {
-    setLoading(true);
+  const memoriaVivaProfile: RedactionProfile =
+    profileId === 'memoria_viva_interno' ? 'INTERNO_SEM_CONTATOS' : 'PUBLICO_ANONIMIZADO';
+
+  const officeFlow = useOfficeRedactionFlow({
+    profileId,
+    memoriaVivaProfile,
+    redactionStyle,
+    scrubMetadata,
+    preserveInstitutionalPhones,
+    hideObservationsInPublic,
+    showCredits,
+    normsModalOpen,
+    guideModalOpen,
+    setLoading,
+    setErrorMessage,
+    setStatusNotice,
+    clearOtherFlows: () => clearNonOfficeRef.current(),
+  });
+
+  const pdfFlow = usePdfRedactionFlow({
+    memoriaVivaProfile,
+    preserveInstitutionalPhones,
+    scrubMetadata,
+    auxDiscenteNamesText: officeFlow.auxDiscenteNamesText,
+    auxDocenteNamesText: officeFlow.auxDocenteNamesText,
+    parsedAuxDiscenteNames: officeFlow.parsedAuxDiscenteNames,
+    parsedAuxDocenteNames: officeFlow.parsedAuxDocenteNames,
+    setAuxDiscenteNamesText: officeFlow.setAuxDiscenteNamesText,
+    setAuxDocenteNamesText: officeFlow.setAuxDocenteNamesText,
+    setLoading,
+    setErrorMessage,
+    setStatusNotice,
+    clearOtherFlows: () => { officeFlow.clearOfficeFlow(); clearImageRef.current(); },
+  });
+
+  const imageFlow = useImageRedactionFlow({
+    profile: memoriaVivaProfile,
+    auxDiscenteNamesText: officeFlow.auxDiscenteNamesText,
+    auxDocenteNamesText: officeFlow.auxDocenteNamesText,
+    parsedAuxDiscenteNames: officeFlow.parsedAuxDiscenteNames,
+    parsedAuxDocenteNames: officeFlow.parsedAuxDocenteNames,
+    setAuxDiscenteNamesText: officeFlow.setAuxDiscenteNamesText,
+    setLoading,
+    setErrorMessage,
+    setStatusNotice,
+    clearOtherFlows: () => { officeFlow.clearOfficeFlow(); pdfFlow.clearPdfFlow(); },
+  });
+
+  clearNonOfficeRef.current = () => { pdfFlow.clearPdfFlow(); imageFlow.clearImageFlow(); };
+  clearImageRef.current = imageFlow.clearImageFlow;
+
+  const { doc, findings, legacyBinaryAlert, legacyExtractingPdf } = officeFlow;
+  const { pdfSession } = pdfFlow;
+  const { imageSession } = imageFlow;
+  const hideDiscenteNames = profileId === 'memoria_viva_publico' || profileId === 'double_blind';
+
+  const handleCloseDocument = () => {
+    setShowCredits(false);
+    officeFlow.clearOfficeFlow();
+    pdfFlow.clearPdfFlow();
+    imageFlow.clearImageFlow();
     setErrorMessage(null);
-    try {
-      const parsed = await parseDocumentBytes(bytes, fileName);
-      const detected = analyzeDocument(parsed, targetProfile, [], []);
-      setDoc(parsed);
-      setFindings(detected);
-      setCustomTerms([]);
-      setManualSpans([]);
-      setActiveSampleId(sampleId);
-      setSelectedCategory('all');
-      setSearchQuery('');
-      setSelectedFindingId(detected[0]?.id ?? null);
-      setScrubMetadata(NORM_PROFILES[targetProfile].scrubMetadataByDefault);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível ler o documento selecionado.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    let active = true;
-    loadSampleDocumentBytes('ata_docx').then(({ bytes, fileName }) => {
-      if (!active) return;
-      loadParsedDocument(bytes, fileName, 'lgpd_ethics', 'ata_docx');
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleSelectSample = async (sampleId: SampleDocumentInfo['id']) => {
-    const { bytes, fileName } = await loadSampleDocumentBytes(sampleId);
-    await loadParsedDocument(bytes, fileName, profileId, sampleId);
+    setStatusNotice(null);
   };
 
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
-    const buffer = await file.arrayBuffer();
-    await loadParsedDocument(new Uint8Array(buffer), file.name, profileId, null);
-    setStatusNotice(`Documento "${file.name}" carregado e analisado localmente.`);
+    setShowCredits(false);
+    const kind = detectMemoriaVivaFileKind(file.name, file.type);
+    if (kind === 'unsupported_image') {
+      setErrorMessage(getUnsupportedImageMessage(file.name));
+      return;
+    }
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const legacyCheck = inspectLegacyBinaryOffice(bytes, file.name);
+    if (legacyCheck) {
+      officeFlow.setLegacyBinaryAlert({ inspection: legacyCheck, bytes });
+      return;
+    }
+
+    if (kind === 'image') {
+      const ok = await imageFlow.loadImageFile(bytes, file.name, file.type);
+      if (ok) {
+        setStatusNotice(`Imagem "${file.name}" carregada em resolução nativa para tarjamento visual irreversível.`);
+      }
+    } else if (kind === 'pdf') {
+      await pdfFlow.loadPdfFile(bytes, file.name);
+      setStatusNotice(`PDF "${file.name}" carregado localmente para revisão e rasterização seletiva.`);
+    } else {
+      await officeFlow.loadParsedDocument(bytes, file.name, profileId);
+      setStatusNotice(`Documento "${file.name}" carregado e analisado localmente.`);
+    }
     window.setTimeout(() => setStatusNotice(null), 4000);
   };
 
   const handleProfileChange = (nextProfile: NormProfileId) => {
     setProfileId(nextProfile);
-    const defaultCats = new Set(NORM_PROFILES[nextProfile].defaultCategories);
+    if (nextProfile === 'memoria_viva_publico' || nextProfile === 'double_blind') {
+      setStudentRedactionDowngradeWarning(false);
+    }
     setScrubMetadata(NORM_PROFILES[nextProfile].scrubMetadataByDefault);
-    setFindings((prev) =>
-      prev.map((f) => ({ ...f, approved: defaultCats.has(f.category) }))
-    );
-  };
-
-  const handleToggleFinding = (id: string) => {
-    setFindings((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, approved: !f.approved } : f))
-    );
-  };
-
-  const handleToggleCategoryAll = (cat: SensitiveCategory, approve: boolean) => {
-    setFindings((prev) =>
-      prev.map((f) => (f.category === cat ? { ...f, approved: approve } : f))
-    );
-  };
-
-  const handleToggleAll = (approve: boolean) => {
-    setFindings((prev) => prev.map((f) => ({ ...f, approved: approve })));
-  };
-
-  const recomputeFindings = (
-    nextTerms: string[],
-    nextManualSpans: ManualRedactionSpan[]
-  ): Finding[] => {
-    if (!doc) return [];
-    const prevDecisions = new Map<string, boolean>();
-    for (const f of findings) {
-      prevDecisions.set(`${f.unitId}:${f.start}:${f.end}:${f.category}`, f.approved);
-    }
-    const recomputed = analyzeDocument(doc, profileId, nextTerms, nextManualSpans).map(
-      (f) => {
-        const key = `${f.unitId}:${f.start}:${f.end}:${f.category}`;
-        const existing = prevDecisions.get(key);
-        return existing !== undefined ? { ...f, approved: existing } : f;
-      }
-    );
-    setFindings(recomputed);
-    return recomputed;
-  };
-
-  const handleAddManualSpan = (span: Omit<ManualRedactionSpan, 'id'>) => {
-    const exists = manualSpans.some(
-      (s) => s.unitId === span.unitId && s.start === span.start && s.end === span.end
-    );
-    if (exists) return;
-    const nextSpans: ManualRedactionSpan[] = [
-      ...manualSpans,
-      { ...span, id: `ms-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` },
-    ];
-    setManualSpans(nextSpans);
-    const updated = recomputeFindings(customTerms, nextSpans);
-    const created = updated.find(
-      (f) => f.unitId === span.unitId && f.start === span.start && f.end === span.end
-    );
-    if (created) setSelectedFindingId(created.id);
-    const snippet =
-      span.text.length > 42 ? `${span.text.slice(0, 42)}…` : span.text;
-    setStatusNotice(`Trecho "${snippet}" tarjado manualmente.`);
-    window.setTimeout(() => setStatusNotice(null), 3500);
-  };
-
-  const handleRemoveManualSpan = (manualSpanId: string) => {
-    const nextSpans = manualSpans.filter((s) => s.id !== manualSpanId);
-    setManualSpans(nextSpans);
-    const updated = recomputeFindings(customTerms, nextSpans);
-    setSelectedFindingId((prev) =>
-      prev && updated.some((f) => f.id === prev) ? prev : updated[0]?.id ?? null
-    );
-    setStatusNotice('Tarja manual removida.');
-    window.setTimeout(() => setStatusNotice(null), 3000);
-  };
-
-  const handleAddCustomTerm = (term: string) => {
-    const cleaned = term.trim();
-    if (cleaned.length < 2) return;
-    const alreadyExists = customTerms.some(
-      (t) => t.toLowerCase() === cleaned.toLowerCase()
-    );
-    const nextTerms = alreadyExists ? customTerms : [...customTerms, cleaned];
-    if (!alreadyExists) setCustomTerms(nextTerms);
-    const updated = recomputeFindings(nextTerms, manualSpans);
-    const matchCount = updated.filter(
-      (f) => f.category === 'custom' && f.reason.includes(`"${cleaned}"`)
-    ).length;
-    if (matchCount > 0) {
-      setStatusNotice(
-        `Tarjado "${cleaned}" (${matchCount} ocorrência${matchCount === 1 ? '' : 's'} no documento).`
-      );
+    if (doc) {
+      officeFlow.reanalyzeForProfile(nextProfile);
+    } else if (pdfSession) {
+      void pdfFlow.reanalyzePdfWithOptions({
+        nextProfile: nextProfile === 'memoria_viva_interno' ? 'INTERNO_SEM_CONTATOS' : 'PUBLICO_ANONIMIZADO',
+      });
     } else {
-      setStatusNotice(
-        `Termo "${cleaned}" não encontrado no texto. Dica: selecione o trecho diretamente no documento para tarjar.`
-      );
-    }
-    window.setTimeout(() => setStatusNotice(null), 4500);
-  };
-
-  const handleRemoveCustomTerm = (term: string) => {
-    const nextTerms = customTerms.filter((t) => t !== term);
-    setCustomTerms(nextTerms);
-    recomputeFindings(nextTerms, manualSpans);
-  };
-
-  const handleExportOriginalFormat = async () => {
-    if (!doc) return;
-    setExporting(true);
-    try {
-      const redactedBytes = await exportRedactedDocument(
-        doc,
-        findings,
-        redactionStyle,
-        scrubMetadata
-      );
-      const outName = buildRedactedFileName(doc.fileName);
-      triggerDownload(redactedBytes, outName, getMimeType(doc.format));
-      setExportModalOpen(false);
-      setStatusNotice(
-        `Arquivo "${outName}" exportado preservando a formatação original.`
-      );
-      window.setTimeout(() => setStatusNotice(null), 5000);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Erro ao gerar o arquivo tarjado.'
-      );
-    } finally {
-      setExporting(false);
+      officeFlow.reanalyzeForProfile(nextProfile);
     }
   };
 
-  const handleExportAuditReport = () => {
-    if (!doc) return;
-    const report = buildAuditReport(
-      doc,
-      findings,
-      profileId,
-      redactionStyle,
-      scrubMetadata
-    );
-    const baseName = doc.fileName.replace(/\.[^.]+$/, '');
-    triggerDownload(
-      JSON.stringify(report, null, 2),
-      `${baseName}_auditoria_lgpd.json`,
-      'application/json;charset=utf-8'
-    );
-    setStatusNotice('Relatório de auditoria LGPD exportado em JSON.');
-    window.setTimeout(() => setStatusNotice(null), 4000);
+  const handleToggleHideDiscenteNames = (nextHide: boolean) => {
+    setStudentRedactionDowngradeWarning(!nextHide);
+    handleProfileChange(nextHide ? 'memoria_viva_publico' : 'memoria_viva_interno');
   };
 
-  const handleExportPlainText = () => {
-    if (!doc) return;
-    const findingsByUnit = new Map<string, Finding[]>();
-    for (const f of findings) {
-      const list = findingsByUnit.get(f.unitId) ?? [];
-      list.push(f);
-      findingsByUnit.set(f.unitId, list);
-    }
+  const handleTogglePreserveInstitutionalPhones = (nextPreserve: boolean) => {
+    setPreserveInstitutionalPhones(nextPreserve);
+    if (doc) officeFlow.reanalyzeForInstitutionalPhones(nextPreserve);
+    else if (pdfSession) void pdfFlow.reanalyzePdfWithOptions({ nextPreserveInstitutionalPhones: nextPreserve });
+  };
 
-    const lines: string[] = [];
-    for (const section of doc.sections) {
-      if (doc.sections.length > 1) {
-        lines.push(`=== ${section.title} ===`);
-      }
-      for (const block of section.blocks) {
-        if (block.kind === 'paragraph') {
-          lines.push(
-            applyRedactionsToText(
-              block.text,
-              findingsByUnit.get(block.id) ?? [],
-              redactionStyle
-            )
-          );
-        } else {
-          for (const row of block.rows) {
-            lines.push(
-              row
-                .map((cell) =>
-                  applyRedactionsToText(
-                    cell.text,
-                    findingsByUnit.get(cell.id) ?? [],
-                    redactionStyle
-                  )
-                )
-                .join('\t')
-            );
-          }
-        }
-      }
-      lines.push('');
-    }
-
-    const baseName = doc.fileName.replace(/\.[^.]+$/, '');
-    triggerDownload(
-      lines.join('\n'),
-      `${baseName}_tarjado.txt`,
-      'text/plain;charset=utf-8'
-    );
-    setStatusNotice('Cópia em texto tarjado exportada.');
-    window.setTimeout(() => setStatusNotice(null), 4000);
+  const handleToggleHideObservationsInPublic = (nextHide: boolean) => {
+    setHideObservationsInPublic(nextHide);
+    officeFlow.reanalyzeForHideObservations(nextHide);
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -360,391 +205,445 @@ export default function App() {
     e.preventDefault();
     setIsDragging(false);
     const dropped = e.dataTransfer.files?.[0];
-    if (dropped) {
-      void handleFileSelected(dropped);
-    }
+    if (dropped) void handleFileSelected(dropped);
   };
 
-  const sampleIcon = (id: SampleDocumentInfo['id']) => {
-    if (id === 'planilha_xlsx') {
-      return <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />;
-    }
-    if (id === 'slides_pptx') {
-      return <Presentation className="w-3.5 h-3.5" aria-hidden="true" />;
-    }
-    return <FileText className="w-3.5 h-3.5" aria-hidden="true" />;
-  };
+  const headerCta =
+    showCredits && (doc || pdfSession || imageSession)
+      ? { label: 'Voltar ao documento', onClick: () => setShowCredits(false), Icon: ArrowLeft }
+      : doc && !showCredits
+        ? { label: `Exportar .${getExportFormat(doc.format)}`, onClick: () => officeFlow.setExportModalOpen(true), Icon: Download }
+        : pdfSession && !showCredits
+          ? { label: 'Exportar .pdf', onClick: pdfFlow.handleOpenPdfExport, Icon: Download }
+          : imageSession && !showCredits
+            ? { label: `Exportar .${imageSession.outputFormat}`, onClick: () => imageFlow.setImageExportModalOpen(true), Icon: Download }
+            : { label: 'Abrir documento', onClick: () => fileInputRef.current?.click(), Icon: Upload };
+  const HeaderCtaIcon = headerCta.Icon;
+
+  const docToolbarRightPrefix: ReactNode = (
+    <div role="group" aria-label="Modo de visualização do documento" className="hidden lg:inline-flex rounded-lg bg-[#EAE4D7] p-0.5 gap-0.5">
+      {READING_MODES.map(({ id, label, title, Icon }) => (
+        <button
+          key={id}
+          type="button"
+          aria-pressed={officeFlow.mirrorOrientation === id}
+          title={title}
+          onClick={() => officeFlow.setMirrorOrientation(id)}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            officeFlow.mirrorOrientation === id ? 'bg-[#FAF8F4] text-[#221F1B] shadow-xs' : 'text-[#635D54] hover:text-[#221F1B]'
+          }`}
+        >
+          <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const docToolbarRightSuffix: ReactNode = (
+    <>
+      <div role="group" aria-label="Estilo de tarjamento" className="inline-flex rounded-lg bg-[#EAE4D7] p-0.5 gap-0.5">
+        {REDACTION_STYLES.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            aria-pressed={redactionStyle === opt.id}
+            onClick={() => setRedactionStyle(opt.id)}
+            className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              redactionStyle === opt.id ? 'bg-[#FAF8F4] text-[#221F1B] shadow-xs' : 'text-[#635D54] hover:text-[#221F1B]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      {officeFlow.mirrorOrientation !== 'single' && (
+        <>
+          <button
+            type="button"
+            aria-pressed={officeFlow.syncScroll}
+            title="Ativar ou desativar rolagem sincronizada"
+            onClick={() => officeFlow.setSyncScroll((v) => !v)}
+            className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              officeFlow.syncScroll ? 'bg-[#EAF1EC] text-[#1C4034] border-[#BFD5C9]' : 'bg-[#FAF8F4] text-[#635D54] border-[#DDD4C4]'
+            }`}
+          >
+            <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+            Sincronizar
+          </button>
+          <button
+            type="button"
+            title="Realinhar e parear as linhas visíveis entre Original e Proposta"
+            onClick={officeFlow.handleAlignLines}
+            className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              officeFlow.justAligned
+                ? 'bg-[#EAF1EC] text-[#1C4034] border-[#BFD5C9]'
+                : 'bg-[#FAF8F4] text-[#26231F] border-[#DDD4C4] hover:border-[#B9AE9B]'
+            }`}
+          >
+            <AlignVerticalJustifyCenter className="w-3.5 h-3.5" aria-hidden="true" />
+            {officeFlow.justAligned ? 'Pareadas' : 'Parear linhas'}
+          </button>
+        </>
+      )}
+    </>
+  );
+
+  const activeToolbar = showCredits
+    ? null
+    : doc
+      ? {
+          selectId: 'norm-profile-select',
+          fileTitle: `${doc.fileName} (${formatFileSize(doc.sizeBytes)})`,
+          fileName: doc.fileName,
+          metaText: formatFileSize(doc.sizeBytes),
+          metaClassName: 'text-[#8E8679] shrink-0',
+          fileWrapClass: 'hidden xl:flex',
+          fileNameMaxW: 'max-w-[230px]',
+          sidebarTitle: sidebarOpen ? 'Ocultar painel lateral para leitura em tela ampla' : 'Mostrar painel lateral de ocorrências',
+          rightWrapClass: 'flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0',
+          normWrapClass: 'flex items-center gap-1.5',
+          rightPrefix: docToolbarRightPrefix,
+          rightSuffix: docToolbarRightSuffix,
+        }
+      : imageSession && !pdfSession
+        ? {
+            selectId: 'image-norm-select',
+            fileTitle: `${imageSession.fileName} (${imageSession.widthPx}×${imageSession.heightPx} px)`,
+            fileName: imageSession.fileName,
+            metaText: `${imageSession.widthPx}×${imageSession.heightPx} px · ${formatFileSize(imageSession.sizeBytes)}`,
+            metaClassName: 'text-[#8E8679] shrink-0 tabular-nums',
+            fileWrapClass: 'hidden sm:flex',
+            fileNameMaxW: 'max-w-[260px]',
+            rightWrapClass: 'flex items-center gap-2 shrink-0',
+            normWrapClass: 'flex items-center gap-2',
+          }
+        : pdfSession
+          ? {
+              selectId: 'pdf-norm-select',
+              fileTitle: `${pdfSession.fileName} (${formatFileSize(pdfSession.sizeBytes)})`,
+              fileName: pdfSession.fileName,
+              metaText: `${formatFileSize(pdfSession.sizeBytes)} · ${pdfSession.pageCount} pág.`,
+              metaClassName: 'text-[#8E8679] shrink-0',
+              fileWrapClass: 'hidden sm:flex',
+              fileNameMaxW: 'max-w-[260px]',
+              rightWrapClass: 'flex items-center gap-2 shrink-0',
+              normWrapClass: 'flex items-center gap-2',
+            }
+          : null;
+
+  const imageWorkspaceProps = imageFlow.getWorkspaceProps(sidebarOpen);
+  const imageExportModalProps = imageFlow.getExportModalProps();
+  const pdfWorkspaceProps = pdfFlow.getWorkspaceProps({
+    sidebarOpen,
+    onTogglePreserveInstitutionalPhones: handleTogglePreserveInstitutionalPhones,
+    onToggleScrubMetadata: setScrubMetadata,
+  });
+  const pdfExportModalProps = pdfFlow.getExportModalProps();
+  const auditSidebarProps = officeFlow.getAuditSidebarProps({
+    hideDiscenteNames,
+    studentRedactionDowngradeWarning,
+    onToggleScrubMetadata: setScrubMetadata,
+    onTogglePreserveInstitutionalPhones: handleTogglePreserveInstitutionalPhones,
+    onToggleHideDiscenteNames: handleToggleHideDiscenteNames,
+    onToggleHideObservationsInPublic: handleToggleHideObservationsInPublic,
+  });
+  const viewerProps = officeFlow.getViewerProps(() => setGuideModalOpen(true));
+  const officeExportModalProps = officeFlow.getExportModalProps({ studentRedactionDowngradeWarning });
 
   return (
-    <div
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      className="h-screen flex flex-col bg-[#FBF9F5] text-[#1C1917] overflow-hidden"
-    >
+    <div onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop} className="h-screen flex flex-col bg-[#F5F2EB] text-[#1E2421] overflow-hidden">
+      {/* 3px institutional signature gradient bar (#1E4635 -> #9A5B25) */}
+      <div className="h-[3px] w-full shrink-0 bg-gradient-to-r from-[#1E4635] to-[#9A5B25]" aria-hidden="true" />
+
       {/* Hidden File Input */}
       <input
         ref={fileInputRef}
         type="file"
-        aria-label="Selecionar documento Office ou texto"
-        accept=".docx,.xlsx,.pptx,.odt,.csv,.html,.htm,.txt,.md"
+        aria-label="Selecionar documento Office, PDF, imagem ou texto"
+        accept=".xlsx,.docx,.pdf,.jpg,.jpeg,.png,.webp,.bmp,.docm,.dotx,.dotm,.xlsm,.xltx,.xltm,.pptx,.pptm,.ppsx,.potx,.rtf,.odt,.ods,.odp,.csv,.tsv,.html,.htm,.txt,.md,.doc,.xls,.ppt"
         className="hidden"
-        onChange={(e) => {
-          void handleFileSelected(e.target.files?.[0]);
-          e.target.value = '';
-        }}
+        onChange={(e) => { void handleFileSelected(e.target.files?.[0]); e.target.value = ''; }}
       />
 
-      {/* Drag Overlay */}
+      {/* Global Drag Overlay */}
       {isDragging && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#1E3A8A]/10 backdrop-blur-[1px] border-2 border-dashed border-[#1E3A8A] pointer-events-none">
-          <div className="bg-white border border-[#1E3A8A] px-8 py-6 text-center shadow-lg">
-            <Upload className="w-6 h-6 text-[#1E3A8A] mx-auto mb-2" aria-hidden="true" />
-            <p className="text-sm font-semibold text-[#1C1917]">
-              Solte o documento para analisar localmente
-            </p>
-            <p className="mt-1 text-xs text-[#57534E]">
-              Suporta Word (.docx), Excel (.xlsx), PowerPoint (.pptx), LibreOffice (.odt), CSV, HTML e TXT
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#1E4635]/10 backdrop-blur-[2px] border-2 border-dashed border-[#1E4635] pointer-events-none">
+          <div className="rounded-2xl bg-[#FBF9F4] border border-[#1E4635]/40 px-8 py-6 text-center shadow-lg">
+            <Upload className="w-6 h-6 text-[#1E4635] mx-auto mb-2" aria-hidden="true" />
+            <p className="text-sm font-semibold text-[#1E2421]">Solte o documento ou imagem para analisar localmente</p>
+            <p className="mt-1 text-xs text-[#4A534E]">
+              Office (.xlsx, .docx, .pptx, .rtf), LibreOffice (.odt, .ods, .odp), PDF (.pdf seletivo), Imagens (.jpg, .jpeg, .png, .webp, .bmp), CSV/TSV, HTML, TXT e MD
             </p>
           </div>
         </div>
       )}
 
-      {/* Top Bar Contract (exact 3 zones) */}
-      <header className="border-b border-[#E2DDD4] bg-white shrink-0">
-        <div className="max-w-[1600px] mx-auto px-5 h-14 flex items-center justify-between gap-8">
-          <a
-            href="#workspace"
-            className="font-serif text-lg font-semibold tracking-tight text-[#1C1917] whitespace-nowrap shrink-0"
-          >
-            Tarja Acadêmica BR
-          </a>
+      {/* Top Bar Contract (3 zones + institutional brand header) */}
+      <header className="border-b border-[#E2DCD0] bg-[#FBF9F4] shrink-0">
+        <div className="max-w-[1600px] mx-auto px-3.5 sm:px-5 min-h-16 py-2 flex items-center justify-between gap-3 sm:gap-6">
+          <MemoriaVivaBrandHeader onGoHome={handleCloseDocument} />
 
-          <nav
-            aria-label="Navegação principal"
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-[#57534E]"
-          >
+          <nav aria-label="Navegação principal" className="hidden md:flex items-center gap-5 text-sm font-medium text-[#4A534E]">
+            <button type="button" onClick={() => fileInputRef.current?.click()} className="hover:text-[#1E2421] transition-colors whitespace-nowrap shrink-0 cursor-pointer">Abrir arquivo</button>
+            <button type="button" onClick={() => setNormsModalOpen(true)} className="hover:text-[#1E2421] transition-colors whitespace-nowrap shrink-0 cursor-pointer">Normas</button>
+            <button type="button" onClick={() => setGuideModalOpen(true)} className="hover:text-[#1E2421] transition-colors whitespace-nowrap shrink-0 cursor-pointer">Guia de uso</button>
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="hover:text-[#1C1917] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-current={showCredits ? 'page' : undefined}
+              onClick={() => setShowCredits((prev) => !prev)}
+              className={`rounded-md px-2.5 py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showCredits ? 'bg-[#E8F0EC] text-[#1E4635] font-semibold' : 'text-[#4A534E] hover:text-[#1E2421]'
+              }`}
             >
-              Carregar arquivo
+              Créditos
             </button>
-            <button
-              type="button"
-              onClick={() => setNormsModalOpen(true)}
-              className="hover:text-[#1C1917] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Normas e LGPD
-            </button>
-            <button
-              type="button"
-              onClick={handleExportAuditReport}
-              disabled={!doc}
-              className="hover:text-[#1C1917] disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Auditoria JSON
-            </button>
+            {doc && !showCredits && (
+              <button type="button" onClick={officeFlow.handleExportAuditReport} className="hover:text-[#1E2421] transition-colors whitespace-nowrap shrink-0 cursor-pointer">Auditoria JSON</button>
+            )}
           </nav>
 
-          <button
-            type="button"
-            disabled={!doc}
-            onClick={() => setExportModalOpen(true)}
-            className="inline-flex items-center gap-2 bg-[#1E3A8A] text-white px-4 py-2 text-xs font-medium hover:bg-[#172E6E] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E3A8A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            {doc ? `Exportar .${doc.format}` : 'Exportar'}
+          <button type="button" onClick={headerCta.onClick} className={PRIMARY_CTA_CLASS}>
+            <HeaderCtaIcon className="w-3.5 h-3.5" aria-hidden="true" />
+            {headerCta.label}
           </button>
         </div>
       </header>
 
-      {/* Workspace Control Strip */}
-      <div className="border-b border-[#E2DDD4] bg-[#FAF8F4] shrink-0">
-        <div className="max-w-[1600px] mx-auto px-5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-          {/* File upload + Quick Office Samples */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 bg-white text-[#1C1917] border border-[#CFC7B8] px-3 py-1.5 text-xs font-medium hover:border-[#1C1917] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              Abrir Office / Texto
-            </button>
-
-            <span className="hidden sm:inline text-[#D6CEBE]" aria-hidden="true">
-              |
-            </span>
-
-            <div
-              role="group"
-              aria-label="Documentos de exemplo"
-              className="flex items-center gap-1"
-            >
-              {SAMPLE_DOCUMENTS.map((sample) => {
-                const active = activeSampleId === sample.id;
-                return (
-                  <button
-                    key={sample.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => void handleSelectSample(sample.id)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-[#1C1917] text-white border-[#1C1917]'
-                        : 'bg-white text-[#57534E] border-[#E2DDD4] hover:text-[#1C1917] hover:border-[#C7BEB0]'
-                    }`}
-                  >
-                    {sampleIcon(sample.id)}
-                    <span className="hidden xl:inline">{sample.label}</span>
-                    <span className="xl:hidden">
-                      {sample.id === 'ata_docx'
-                        ? '.docx'
-                        : sample.id === 'planilha_xlsx'
-                        ? '.xlsx'
-                        : '.pptx'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Norm profile, Redaction style & Sync Scroll */}
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <label
-                htmlFor="norm-profile-select"
-                className="text-xs text-[#57534E] whitespace-nowrap"
+      {/* Calm Single-Row Active Workspace Toolbar (Image / PDF / Office) */}
+      {activeToolbar && (
+        <div className="border-b border-[#E2DCD0] bg-[#F5F2EB] shrink-0">
+          <div className="max-w-[1600px] mx-auto px-5 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <button type="button" onClick={handleCloseDocument} className="inline-flex items-center gap-1.5 rounded-lg bg-[#FAF8F4] text-[#635D54] border border-[#DDD4C4] px-2.5 py-1.5 text-xs font-medium hover:text-[#221F1B] hover:border-[#B9AE9B] transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                Início
+              </button>
+              <button
+                type="button"
+                aria-pressed={sidebarOpen}
+                title={activeToolbar.sidebarTitle}
+                onClick={() => setSidebarOpen((v) => !v)}
+                className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  sidebarOpen ? 'bg-[#EAF1EC] text-[#1C4034] border-[#BFD5C9]' : 'bg-[#FAF8F4] text-[#635D54] border-[#DDD4C4] hover:text-[#221F1B]'
+                }`}
               >
-                Norma:
-              </label>
-              <select
-                id="norm-profile-select"
-                value={profileId}
-                onChange={(e) =>
-                  handleProfileChange(e.target.value as NormProfileId)
-                }
-                className="bg-white border border-[#CFC7B8] px-2.5 py-1.5 text-xs font-medium text-[#1C1917] focus:outline-none focus:border-[#1E3A8A] cursor-pointer"
-              >
-                {Object.values(NORM_PROFILES).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.shortLabel}
-                  </option>
-                ))}
-              </select>
+                <PanelLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                {sidebarOpen ? 'Ocultar painel' : 'Mostrar painel'}
+              </button>
+              <span className="hidden xl:inline text-[#D4CAB7] shrink-0" aria-hidden="true">·</span>
+              <div title={activeToolbar.fileTitle} className={`${activeToolbar.fileWrapClass} items-center gap-1.5 min-w-0 text-xs font-mono text-[#635D54]`}>
+                <span className={`truncate ${activeToolbar.fileNameMaxW}`}>{activeToolbar.fileName}</span>
+                <span className={activeToolbar.metaClassName}>{activeToolbar.metaText}</span>
+              </div>
             </div>
 
-            <div
-              role="group"
-              aria-label="Estilo de tarjamento"
-              className="inline-flex border border-[#CFC7B8] bg-white p-0.5"
-            >
-              {(
-                [
-                  { id: 'bar', label: 'Tarja preta' },
-                  { id: 'label', label: 'Etiqueta' },
-                  { id: 'pseudonym', label: 'Pseudônimo' },
-                ] as const
-              ).map((opt) => {
-                const active = redactionStyle === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setRedactionStyle(opt.id)}
-                    className={`px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? 'bg-[#1C1917] text-white'
-                        : 'text-[#57534E] hover:text-[#1C1917]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+            <div className={activeToolbar.rightWrapClass}>
+              {activeToolbar.rightPrefix}
+              <div className={activeToolbar.normWrapClass}>
+                <label htmlFor={activeToolbar.selectId} className="text-xs text-[#635D54] whitespace-nowrap">Norma:</label>
+                <select
+                  id={activeToolbar.selectId}
+                  value={profileId}
+                  onChange={(e) => handleProfileChange(e.target.value as NormProfileId)}
+                  className="rounded-lg bg-[#FAF8F4] border border-[#DDD4C4] px-2.5 py-1.5 text-xs font-medium text-[#221F1B] focus:outline-none focus:border-[#265344] cursor-pointer"
+                >
+                  {Object.values(NORM_PROFILES).map((p) => (
+                    <option key={p.id} value={p.id}>{p.shortLabel}</option>
+                  ))}
+                </select>
+              </div>
+              {activeToolbar.rightSuffix}
             </div>
-
-            <button
-              type="button"
-              aria-pressed={syncScroll}
-              onClick={() => setSyncScroll((v) => !v)}
-              className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                syncScroll
-                  ? 'bg-white text-[#1E3A8A] border-[#1E3A8A]/40'
-                  : 'bg-white text-[#78716C] border-[#E2DDD4]'
-              }`}
-            >
-              <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-              Rolagem sincronizada
-            </button>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Inline Feedback Banner (error or confirmation) */}
       {(errorMessage || statusNotice) && (
         <div
           role={errorMessage ? 'alert' : 'status'}
           className={`px-5 py-2 text-xs border-b shrink-0 flex items-center justify-between gap-4 ${
-            errorMessage
-              ? 'bg-red-50 text-red-900 border-red-200'
-              : 'bg-[#EFF6FF] text-[#1E3A8A] border-[#BFDBFE]'
+            errorMessage ? 'bg-[#FBF0ED] text-[#7A2E20] border-[#E8C5BC]' : 'bg-[#EAF1EC] text-[#1C4034] border-[#C9DDD2]'
           }`}
         >
           <span className="inline-flex items-center gap-2">
-            {!errorMessage && (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            )}
+            {!errorMessage && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
             {errorMessage || statusNotice}
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              setErrorMessage(null);
-              setStatusNotice(null);
-            }}
-            className="underline cursor-pointer"
-          >
-            Fechar
-          </button>
+          <button type="button" onClick={() => { setErrorMessage(null); setStatusNotice(null); }} className="underline cursor-pointer">Fechar</button>
         </div>
       )}
 
-      {/* Mobile View Switcher (< 1024px) */}
-      <div className="lg:hidden border-b border-[#E2DDD4] bg-white px-4 py-2 shrink-0">
-        <div className="grid grid-cols-3 gap-1 bg-[#F5F2EB] p-1">
-          <button
-            type="button"
-            aria-pressed={mobileTab === 'original'}
-            onClick={() => setMobileTab('original')}
-            className={`py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              mobileTab === 'original'
-                ? 'bg-white text-[#1C1917] shadow-xs'
-                : 'text-[#57534E]'
-            }`}
-          >
-            Original
-          </button>
-          <button
-            type="button"
-            aria-pressed={mobileTab === 'redacted'}
-            onClick={() => setMobileTab('redacted')}
-            className={`py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              mobileTab === 'redacted'
-                ? 'bg-white text-[#1E3A8A] shadow-xs'
-                : 'text-[#57534E]'
-            }`}
-          >
-            Tarjado
-          </button>
-          <button
-            type="button"
-            aria-pressed={mobileTab === 'audit'}
-            onClick={() => setMobileTab('audit')}
-            className={`py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-              mobileTab === 'audit'
-                ? 'bg-white text-[#1C1917] shadow-xs'
-                : 'text-[#57534E]'
-            }`}
-          >
-            Ocorrências ({findings.length})
-          </button>
-        </div>
-      </div>
-
-      {/* Main Mirrored Workspace */}
-      <main
-        id="workspace"
-        className="flex-1 min-h-0 max-w-[1600px] w-full mx-auto p-3 sm:p-4 overflow-hidden"
-      >
-        {loading || !doc ? (
-          <div className="h-full flex items-center justify-center bg-white border border-[#E2DDD4]">
-            <p className="text-sm text-[#57534E]">
-              Analisando estrutura e dados sensíveis do documento...
+      {/* Archival Warning Banner for Individual Registration Forms (Ficha Cadastral Individual) */}
+      {!showCredits && doc && officeFlow.cadastralFormInfo?.isCadastralForm && (
+        <div role="status" aria-label="Aviso arquivístico de Ficha Cadastral Individual" className="px-5 py-2.5 text-xs border-b border-[#E0C6AB] bg-[#F5ECE3] text-[#7A440A] shrink-0">
+          <div className="max-w-[1600px] mx-auto flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-[#9A5B25] shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="leading-relaxed">
+              <strong className="font-semibold text-[#5C3105]">{UI_LEGAL_NOTICES.cadastralFormRestrictedTitle}:</strong>{' '}
+              {UI_LEGAL_NOTICES.cadastralFormRestrictedNotice}
             </p>
           </div>
-        ) : (
-          <div className="h-full grid grid-cols-1 lg:grid-cols-[290px_minmax(0,1fr)] gap-3 sm:gap-4 min-h-0">
-            {/* Left Audit Rail */}
-            <div
-              className={`min-h-0 h-full ${
-                mobileTab === 'audit' ? 'block' : 'hidden lg:block'
-              }`}
-            >
-              <AuditSidebar
-                findings={findings}
-                metadata={doc.metadata}
-                scrubMetadata={scrubMetadata}
-                redactionStyle={redactionStyle}
-                selectedCategory={selectedCategory}
-                searchQuery={searchQuery}
-                selectedFindingId={selectedFindingId}
-                customTerms={customTerms}
-                onSelectCategory={setSelectedCategory}
-                onSearchChange={setSearchQuery}
-                onSelectFinding={(id) => {
-                  setSelectedFindingId(id);
-                  if (mobileTab === 'audit') setMobileTab('redacted');
-                }}
-                onToggleFinding={handleToggleFinding}
-                onToggleCategoryAll={handleToggleCategoryAll}
-                onToggleAll={handleToggleAll}
-                onToggleScrubMetadata={setScrubMetadata}
-                onAddCustomTerm={handleAddCustomTerm}
-                onRemoveCustomTerm={handleRemoveCustomTerm}
-                onRemoveManualSpan={handleRemoveManualSpan}
-              />
-            </div>
+        </div>
+      )}
 
-            {/* Mirrored Split Document Viewer */}
-            <div
-              className={`min-h-0 h-full ${
-                mobileTab === 'audit' ? 'hidden lg:block' : 'block'
-              }`}
-            >
-              <MirroredDocumentView
-                document={doc}
-                findings={findings}
-                redactionStyle={redactionStyle}
-                syncScroll={syncScroll}
-                selectedFindingId={selectedFindingId}
-                mobilePane={mobileTab === 'original' ? 'original' : 'redacted'}
-                onSelectFinding={setSelectedFindingId}
-                onToggleFinding={handleToggleFinding}
-                onAddManualSpan={handleAddManualSpan}
-                onRemoveManualSpan={handleRemoveManualSpan}
-                onAddCustomTerm={handleAddCustomTerm}
-              />
+      {/* Mobile View Switcher (< 1024px, shown only when document is open) */}
+      {!showCredits && doc && (
+        <div className="lg:hidden border-b border-[#E2DCD0] bg-[#FBF9F4] px-4 py-2 shrink-0">
+          <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#ECE7DC] p-1">
+            {(
+              [
+                { id: 'original', label: 'Original', activeText: 'text-[#221F1B]' },
+                { id: 'redacted', label: 'Tarjado', activeText: 'text-[#265344]' },
+                { id: 'audit', label: `Ocorrências (${findings.length})`, activeText: 'text-[#221F1B]' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={officeFlow.mobileTab === tab.id}
+                onClick={() => officeFlow.setMobileTab(tab.id)}
+                className={`py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  officeFlow.mobileTab === tab.id ? `bg-[#FAF8F4] ${tab.activeText} shadow-xs` : 'text-[#635D54]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area: Credits Tab OR Program Home Launcher OR Image/PDF/Office Workspace */}
+      <main id="workspace" className={`flex-1 min-h-0 w-full overflow-hidden ${!showCredits && (doc || pdfSession || imageSession) ? 'max-w-[1600px] mx-auto p-3.5 sm:p-4' : ''}`}>
+        {showCredits ? (
+          <div className="h-full overflow-y-auto doc-scroll bg-[#F5F2EB]"><CreditosTab /></div>
+        ) : loading ? (
+          <div className="h-full flex items-center justify-center bg-[#F5F2EB]">
+            <div className="rounded-2xl bg-[#FBF9F4] border border-[#E2DCD0] px-8 py-6 text-center">
+              <p className="text-sm font-medium text-[#1E2421]">Analisando estrutura e dados sensíveis do arquivo...</p>
+              <p className="mt-1 text-xs text-[#4A534E]">O processamento acontece localmente no seu navegador.</p>
+            </div>
+          </div>
+        ) : imageWorkspaceProps && !doc && !pdfSession ? (
+          <ImageRedactionWorkspace {...imageWorkspaceProps} />
+        ) : pdfWorkspaceProps && !doc ? (
+          <PdfRedactionWorkspace {...pdfWorkspaceProps} />
+        ) : !doc ? (
+          <HomeLauncher
+            profileId={profileId}
+            redactionStyle={redactionStyle}
+            scrubMetadata={scrubMetadata}
+            preserveInstitutionalPhones={preserveInstitutionalPhones}
+            hideDiscenteNames={hideDiscenteNames}
+            hideObservationsInPublic={hideObservationsInPublic}
+            studentRedactionDowngradeWarning={studentRedactionDowngradeWarning}
+            auxDiscenteNamesText={officeFlow.auxDiscenteNamesText}
+            auxDocenteNamesText={officeFlow.auxDocenteNamesText}
+            isDragging={isDragging}
+            onSelectFileClick={() => fileInputRef.current?.click()}
+            onProfileChange={handleProfileChange}
+            onRedactionStyleChange={setRedactionStyle}
+            onToggleScrubMetadata={setScrubMetadata}
+            onTogglePreserveInstitutionalPhones={handleTogglePreserveInstitutionalPhones}
+            onToggleHideDiscenteNames={handleToggleHideDiscenteNames}
+            onToggleHideObservationsInPublic={handleToggleHideObservationsInPublic}
+            onChangeAuxDiscenteNamesText={officeFlow.setAuxDiscenteNamesText}
+            onChangeAuxDocenteNamesText={officeFlow.setAuxDocenteNamesText}
+            onOpenNorms={() => setNormsModalOpen(true)}
+          />
+        ) : (
+          <div className={`h-full grid grid-cols-1 gap-4 min-h-0 ${sidebarOpen ? 'lg:grid-cols-[348px_minmax(0,1fr)]' : 'lg:grid-cols-1'}`}>
+            <div className={`min-h-0 h-full ${officeFlow.mobileTab === 'audit' ? 'block' : sidebarOpen ? 'hidden lg:block' : 'hidden'}`}>
+              {auditSidebarProps && <AuditSidebar {...auditSidebarProps} />}
+            </div>
+            <div className={`min-h-0 h-full ${officeFlow.mobileTab === 'audit' ? 'hidden lg:block' : 'block'}`}>
+              {viewerProps && <MirroredDocumentView {...viewerProps} />}
             </div>
           </div>
         )}
       </main>
 
+      {/* Minimalist Single-Line Institutional Footer */}
+      <footer className="shrink-0 border-t border-[#E2DCD0] bg-[#FBF9F4] px-5 py-2 text-center text-[11.5px] text-[#4A534E]">
+        <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
+          <span>Projeto Memória Viva (UEMG / FAE-UFMG)</span>
+          <span aria-hidden="true" className="text-[#CFC7B8]">·</span>
+          <span>Processamento 100% local</span>
+          <span aria-hidden="true" className="text-[#CFC7B8]">·</span>
+          <button type="button" onClick={() => setShowCredits(true)} className={`underline-offset-2 hover:underline transition-colors cursor-pointer ${showCredits ? 'font-semibold text-[#1E4635]' : 'text-[#4A534E] hover:text-[#1E4635]'}`}>
+            Créditos
+          </button>
+        </div>
+      </footer>
+
       {/* Modals */}
-      {doc && (
-        <ExportModal
-          open={exportModalOpen}
-          document={doc}
-          findings={findings}
-          profileId={profileId}
-          redactionStyle={redactionStyle}
-          scrubMetadata={scrubMetadata}
-          exporting={exporting}
-          onClose={() => setExportModalOpen(false)}
-          onExportOriginalFormat={() => void handleExportOriginalFormat()}
-          onExportAuditReport={handleExportAuditReport}
-          onExportPlainText={handleExportPlainText}
-        />
+      {officeExportModalProps && <ExportModal {...officeExportModalProps} />}
+      {pdfExportModalProps && <PdfExportModal {...pdfExportModalProps} />}
+      {imageExportModalProps && <ImageExportModal {...imageExportModalProps} />}
+
+      {/* Safe Policy Modal for Legacy Office 97–2003 OLE2 Binary Files (.doc, .xls, .ppt) */}
+      {legacyBinaryAlert && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="legacy-office-modal-title"
+          onClick={(e) => { if (e.target === e.currentTarget && !legacyExtractingPdf) officeFlow.setLegacyBinaryAlert(null); }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#221F1B]/45 p-4"
+        >
+          <div className="w-full max-w-xl rounded-2xl overflow-hidden bg-[#FAF8F4] border border-[#DEB98A] shadow-xl">
+            <div className="px-5 py-3.5 border-b border-[#EAD7BD] bg-[#FBF2E6] flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-[#A45D12] shrink-0 mt-0.5" aria-hidden="true" />
+                <div>
+                  <h2 id="legacy-office-modal-title" className="font-serif text-base font-semibold text-[#5C3105]">{legacyBinaryAlert.inspection.title}</h2>
+                  <p className="text-[11px] font-mono text-[#7A440A] mt-0.5">
+                    {legacyBinaryAlert.inspection.fileName} ({formatFileSize(legacyBinaryAlert.inspection.sizeBytes)}) · OLE2 Office 97–2003
+                  </p>
+                </div>
+              </div>
+              <button type="button" aria-label="Fechar aviso de formato legado" onClick={() => officeFlow.setLegacyBinaryAlert(null)} className="p-1 rounded-lg text-[#7A440A] hover:bg-[#F2E2CC] cursor-pointer">
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="px-5 py-4 space-y-3.5 text-xs text-[#26231F] leading-relaxed">
+              <p>{legacyBinaryAlert.inspection.message}</p>
+              <div className="rounded-xl bg-[#F5F1E9] border border-[#E2DACB] p-3.5 space-y-1.5">
+                <div className="font-semibold text-[#221F1B]">Como converter com segurança (recomendado):</div>
+                <ol className="list-decimal pl-4 space-y-1 text-[#4F4A42]">
+                  {legacyBinaryAlert.inspection.conversionSteps.map((step, i) => <li key={i}>{step}</li>)}
+                </ol>
+              </div>
+              {legacyBinaryAlert.inspection.allowSanitizedExtraction ? (
+                <div className="space-y-2 pt-1">
+                  <div className="text-[11px] font-medium text-[#7A440A]">Opção explícita para este `.doc` simples sem imagens (somente texto/tabelas):</div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button type="button" disabled={legacyExtractingPdf} onClick={() => void officeFlow.handleOptInLegacyDocToDocx()} className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#265344] text-[#FAF8F4] px-3.5 py-2 text-xs font-medium hover:bg-[#1C4034] disabled:opacity-55 transition-colors cursor-pointer">
+                      Extrair texto sanitizado (.docx)
+                    </button>
+                    <button type="button" disabled={legacyExtractingPdf} onClick={() => void officeFlow.handleOptInLegacyDocToPdf()} className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FAF8F4] text-[#1C4034] border border-[#265344]/40 px-3.5 py-2 text-xs font-medium hover:bg-[#EAF1EC] disabled:opacity-55 transition-colors cursor-pointer">
+                      {legacyExtractingPdf ? 'Gerando PDF sanitizado...' : 'Extrair e baixar PDF sanitizado (.pdf)'}
+                    </button>
+                  </div>
+                  <button type="button" onClick={() => officeFlow.setLegacyBinaryAlert(null)} className="w-full rounded-lg bg-[#FAF8F4] text-[#5B554C] border border-[#DDD4C4] px-3.5 py-1.5 text-xs font-medium hover:bg-[#F5F1E9] transition-colors cursor-pointer">
+                    Cancelar e converter no Word / LibreOffice
+                  </button>
+                </div>
+              ) : (
+                <div className="flex justify-end pt-1">
+                  <button type="button" onClick={() => officeFlow.setLegacyBinaryAlert(null)} className="rounded-lg bg-[#265344] text-[#FAF8F4] px-4 py-2 text-xs font-medium hover:bg-[#1C4034] transition-colors cursor-pointer">
+                    Entendi — vou converter para {legacyBinaryAlert.inspection.recommendedExtension}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
-      <NormsModal
-        open={normsModalOpen}
-        onClose={() => setNormsModalOpen(false)}
-      />
+      <NormsModal open={normsModalOpen} onClose={() => setNormsModalOpen(false)} />
+      <GuideModal open={guideModalOpen} onClose={() => setGuideModalOpen(false)} />
     </div>
   );
 }
