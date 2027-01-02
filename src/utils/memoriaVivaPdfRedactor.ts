@@ -1,3 +1,4 @@
+import { textItemRect } from '../security/pdfGeometry';
 import { PDFArray, PDFDocument, PDFName } from 'pdf-lib';
 import {
   buildDiscenteNamePatterns,
@@ -764,23 +765,17 @@ export async function analyzePdfDocument(
     for (const rawItem of textContent.items) {
       if (!('str' in rawItem) || !rawItem.str) continue;
       totalTextItems++;
-      const tx = rawItem.transform; // [a, b, c, d, e, f]
-      const fontHeight = Math.max(
-        6,
-        Math.hypot(tx[2], tx[3]) || Math.abs(rawItem.height) || 10
-      );
-      const xPt = tx[4];
-      const yBaselinePdf = tx[5];
-      // Converter baseline PDF (origem inferior esquerda) para Y topo-esquerda do viewport
-      const yTop = pageHeightPt - yBaselinePdf - fontHeight * 0.85;
-      const widthPt = Math.max(4, rawItem.width || rawItem.str.length * fontHeight * 0.5);
-
+      const rect = textItemRect(viewport.transform, {
+        transform: rawItem.transform,
+        width: rawItem.width,
+        height: rawItem.height,
+      });
       positionedItems.push({
         str: rawItem.str,
-        x: xPt,
-        yTop,
-        width: widthPt,
-        height: fontHeight * 1.15,
+        x: rect.x,
+        yTop: rect.y,
+        width: Math.max(4, rect.width),
+        height: Math.max(6, rect.height),
       });
     }
 
@@ -865,11 +860,22 @@ export async function analyzePdfDocument(
           // Se o link ainda não estiver coberto por uma caixa de texto, adicionar caixa na área do link
           if (Array.isArray(annot.rect) && annot.rect.length === 4) {
             const [rx1, ry1, rx2, ry2] = annot.rect as number[];
+            const t = viewport.transform as unknown as number[];
+            const rectPts = [
+              [rx1, ry1],
+              [rx1, ry2],
+              [rx2, ry1],
+              [rx2, ry2],
+            ].map(([x, y]) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]);
+            const vx1 = Math.min(...rectPts.map((q) => q[0]));
+            const vy1 = Math.min(...rectPts.map((q) => q[1]));
+            const vx2 = Math.max(...rectPts.map((q) => q[0]));
+            const vy2 = Math.max(...rectPts.map((q) => q[1]));
             const normRect: NormalizedPdfRect = {
-              x: clamp01(Math.min(rx1, rx2) / pageWidthPt),
-              y: clamp01((pageHeightPt - Math.max(ry1, ry2)) / pageHeightPt),
-              width: Math.max(0.02, clamp01(Math.abs(rx2 - rx1) / pageWidthPt)),
-              height: Math.max(0.014, clamp01(Math.abs(ry2 - ry1) / pageHeightPt)),
+              x: clamp01(vx1 / pageWidthPt),
+              y: clamp01(vy1 / pageHeightPt),
+              width: Math.max(0.02, clamp01((vx2 - vx1) / pageWidthPt)),
+              height: Math.max(0.014, clamp01((vy2 - vy1) / pageHeightPt)),
             };
             const alreadyCovered = boxes.some(
               (b) =>
