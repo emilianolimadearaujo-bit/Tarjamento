@@ -71,6 +71,7 @@ export async function auditPdfBinaryArtifact(
     forbiddenTerms?: string[];
     discenteNames?: string[];
     requireCleanMetadata?: boolean;
+    allowZeroText?: boolean;
   } = {}
 ): Promise<PdfBinaryAuditReport> {
   const bytes = pdfBytes instanceof Uint8Array ? pdfBytes : new Uint8Array(pdfBytes);
@@ -150,6 +151,10 @@ export async function auditPdfBinaryArtifact(
           });
         }
       }
+    }
+
+    if (pageCount > 0 && extractedChars === 0 && !options.allowZeroText) {
+      leaks.push({ kind: 'no-text-layer', page: null, sample: 'PDF sem camada de texto (possivel digitalizacao) - auditoria textual impossivel' });
     }
 
     const foldedPages = pageTexts.map(foldAscii);

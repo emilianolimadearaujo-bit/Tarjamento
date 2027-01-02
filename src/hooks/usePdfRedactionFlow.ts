@@ -242,7 +242,7 @@ export function usePdfRedactionFlow({
     if (!pdfExportResult || !pdfExportResult.audit.passed) return;
     setPdfExportError(null);
     try {
-      const audit = await auditPdfBinaryArtifact(pdfExportResult.bytes, {});
+      const audit = await auditPdfBinaryArtifact(pdfExportResult.bytes, { allowZeroText: true, discenteNames: parsedAuxDiscenteNames });
       if (!audit.passed) {
         const sample = audit.leaks
           .slice(0, 3)
