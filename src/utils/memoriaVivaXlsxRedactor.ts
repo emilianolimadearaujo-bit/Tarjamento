@@ -755,6 +755,127 @@ async function scrubExcelJsMetadataXml(
       .replace(/<Manager[^>]*>[\s\S]*?<\/Manager>/gi, '<Manager></Manager>');
     zip.file('docProps/app.xml', sanitizeXml10(appXml));
   }
+
+  const customPath = Object.keys(zip.files).find((k) => !zip.files[k].dir && k.toLowerCase() === 'docprops/custom.xml');
+  if (customPath) {
+    zip.file(
+      customPath,
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"></Properties>'
+    );
+  }
+
+  const thumbPaths = Object.keys(zip.files).filter((k) => !zip.files[k].dir && /^docProps\/thumbnail\./i.test(k));
+  if (thumbPaths.length > 0) {
+    for (const tp of thumbPaths) zip.remove(tp);
+    const rootRels = zip.file('_rels/.rels');
+    if (rootRels) {
+      const rXml = await rootRels.async('string');
+      zip.file('_rels/.rels', rXml.replace(/<Relationship\b[^>]*Target="[^"]*thumbnail\.[^"]*"[^>]*\/>/gi, ''));
+    }
+    const ct = zip.file('[Content_Types].xml');
+    if (ct) {
+      const ctXml = await ct.async('string');
+      zip.file('[Content_Types].xml', ctXml.replace(/<Override\b[^>]*PartName="\/docProps\/thumbnail\.[^"]*"[^>]*\/>/gi, ''));
+    }
+  }
+}
+
+const SENSITIVE_URL_PARAM_RE =
+  /[?&#](?:cpf|rg|e-?mail|mail|telefone|tel|cel|celular|whatsapp|nome|aluno|discente|bolsista|cursista)=/i;
+
+function hasSensitiveHyperlinkTarget(rawUrl: string): boolean {
+  if (!rawUrl) return false;
+  if (/^mailto:/i.test(rawUrl)) return true;
+  const qIdx = rawUrl.search(/[?#]/);
+  if (qIdx === -1) return false;
+  const queryPart = rawUrl.slice(qIdx);
+  let decoded = queryPart;
+  try {
+    decoded = decodeURIComponent(queryPart);
+  } catch {
+    // keep raw
+  }
+  return (
+    SENSITIVE_URL_PARAM_RE.test(decoded) ||
+    RE_FULL_EMAIL.test(decoded) ||
+    RE_CPF_FORMATTED.test(decoded)
+  );
+}
+
+async function stripXlsxAuxiliaryArtifacts(zip: JSZip): Promise<void> {
+  // 1) Comentarios (xl/comments*.xml, xl/threadedComments/*, xl/persons/*)
+  const commentPaths = Object.keys(zip.files).filter(
+    (k) => !zip.files[k].dir && /^xl\/(?:comments\d*\.xml|threadedComments\/|persons\/)/i.test(k)
+  );
+  if (commentPaths.length > 0) {
+    for (const cp of commentPaths) zip.remove(cp);
+    for (const relPath of Object.keys(zip.files)) {
+      if (zip.files[relPath].dir || !/\.rels$/i.test(relPath)) continue;
+      const rXml = await zip.file(relPath)!.async('string');
+      const cleaned = rXml.replace(
+        /<Relationship\b[^>]*Target="[^"]*(?:comments\d*\.xml|threadedComments\/|persons\/)[^"]*"[^>]*\/>/gi,
+        ''
+      );
+      if (cleaned !== rXml) zip.file(relPath, sanitizeXml10(cleaned));
+    }
+    const ct = zip.file('[Content_Types].xml');
+    if (ct) {
+      const ctXml = await ct.async('string');
+      const cleaned = ctXml.replace(
+        /<Override\b[^>]*PartName="\/xl\/(?:comments\d*\.xml|threadedComments\/|persons\/)[^"]*"[^>]*\/>/gi,
+        ''
+      );
+      if (cleaned !== ctXml) zip.file('[Content_Types].xml', sanitizeXml10(cleaned));
+    }
+  }
+
+  // 2) Listas literais ou sensiveis em <dataValidations> nas planilhas
+  for (const wsPath of Object.keys(zip.files)) {
+    if (zip.files[wsPath].dir || !/^xl\/worksheets\/sheet\d+\.xml$/i.test(wsPath)) continue;
+    const wsXml = await zip.file(wsPath)!.async('string');
+    if (!/<dataValidations\b/i.test(wsXml)) continue;
+    const updated = wsXml.replace(
+      /<dataValidations\b[^>]*>([\s\S]*?)<\/dataValidations>/gi,
+      (_full, inner: string) => {
+        const kept = inner.replace(
+          /<dataValidation\b[^>]*>[\s\S]*?<\/dataValidation>/gi,
+          (dv) => {
+            const hasLiteralList = /<formula1[^>]*>\s*(?:&quot;|")/i.test(dv);
+            if (hasLiteralList || RE_FULL_EMAIL.test(dv) || RE_CPF_FORMATTED.test(dv)) return '';
+            return dv;
+          }
+        );
+        const count = (kept.match(/<dataValidation\b/gi) ?? []).length;
+        return count === 0 ? '' : `<dataValidations count="${count}">${kept}</dataValidations>`;
+      }
+    );
+    if (updated !== wsXml) zip.file(wsPath, sanitizeXml10(updated));
+  }
+
+  // 3) <definedNames> nao estruturais com texto literal, CPF ou e-mail
+  const wbFile = zip.file('xl/workbook.xml');
+  if (wbFile) {
+    const wbXml = await wbFile.async('string');
+    if (/<definedNames\b/i.test(wbXml)) {
+      const updated = wbXml.replace(
+        /<definedNames\b[^>]*>([\s\S]*?)<\/definedNames>/gi,
+        (_full, inner: string) => {
+          const kept = inner.replace(
+            /<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/gi,
+            (dn, attrs: string, body: string) => {
+              if (/\bname="_xlnm\./i.test(attrs)) return dn;
+              if (/"|&quot;/.test(body) || RE_FULL_EMAIL.test(body) || RE_CPF_FORMATTED.test(body)) {
+                return '';
+              }
+              return dn;
+            }
+          );
+          return /<definedName\b/i.test(kept) ? `<definedNames>${kept}</definedNames>` : '';
+        }
+      );
+      if (updated !== wbXml) zip.file('xl/workbook.xml', sanitizeXml10(updated));
+    }
+  }
 }
 
 const EMBEDDED_MEDIA_PATH_RE = /^xl\/media\//i;
@@ -1533,12 +1654,12 @@ export async function redactMemoriaVivaXlsx(
 
         updatedText = sanitizeXml10(updatedText);
 
-        // Sempre neutraliza hyperlinks mailto: ou pertencentes a células alteradas/tarjadas
-        const hasMailtoHyperlink = /^mailto:/i.test(rawHyperlink);
+        // Sempre neutraliza hyperlinks mailto:, URLs com parâmetros sensíveis (A11) ou células tarjadas
+        const hasSensitiveHyperlink = hasSensitiveHyperlinkTarget(rawHyperlink);
         const shouldStripHyperlink =
           hadHyperlink &&
           (forceStripHyperlink ||
-            hasMailtoHyperlink ||
+            hasSensitiveHyperlink ||
             updatedText !== textInput);
 
         if (updatedText !== textInput || shouldStripHyperlink) {
@@ -1603,6 +1724,15 @@ export async function redactMemoriaVivaXlsx(
     workbook.manager = '';
   }
 
+  // Remove notas/comentários de célula no modelo ExcelJS antes de serializar (A11)
+  workbook.eachSheet((ws) => {
+    ws.eachRow({ includeEmpty: false }, (row) => {
+      row.eachCell({ includeEmpty: false }, (cell) => {
+        if (cell.note) (cell as unknown as { _comment?: unknown })._comment = undefined;
+      });
+    });
+  });
+
   // Gera o pacote .xlsx limpo pelo ExcelJS e reempacota sem diretórios vazios com DEFLATE
   const rawExcelBuffer = await workbook.xlsx.writeBuffer();
   const repackZip = await JSZip.loadAsync(rawExcelBuffer);
@@ -1616,6 +1746,7 @@ export async function redactMemoriaVivaXlsx(
       redactedCellsCount += mediaStrip.totalStripped;
     }
   }
+  await stripXlsxAuxiliaryArtifacts(repackZip);
   if (scrubMetadata) {
     await scrubExcelJsMetadataXml(repackZip, modifiedByLabel);
   }
