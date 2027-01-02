@@ -55,6 +55,7 @@ import {
   type RedactionProfile,
 } from '../utils/memoriaVivaXlsxRedactor';
 import { detectIndividualCadastralForm } from '../utils/wordCadastralRules';
+import { auditPdfBinaryArtifact } from '../utils/pdfBinaryAudit';
 
 export function triggerDownload(
   bytes: Uint8Array | string,
@@ -847,6 +848,36 @@ export function useOfficeRedactionFlow({
             : parsedAuxDiscenteNames,
         preservedDocenteNames: parsedAuxDocenteNames,
       });
+      
+
+      const forbiddenTerms = Array.from(
+        new Set([
+          ...customTerms,
+          ...manualSpans.map((sp) => sp.text.trim()).filter((t) => t.length >= 2),
+        ])
+      );
+      const discenteNamesForAudit = Array.from(
+        new Set([
+          ...(verifiedDiscenteNamesRef.current.length > 0
+            ? verifiedDiscenteNamesRef.current
+            : parsedAuxDiscenteNames),
+          ...parsedAuxDiscenteNames,
+        ])
+      );
+      const pdfBinaryAudit = await auditPdfBinaryArtifact(pdfRes.bytes, {
+        forbiddenTerms,
+        discenteNames: discenteNamesForAudit,
+      });
+      if (!pdfBinaryAudit.passed) {
+        const sample = pdfBinaryAudit.leaks
+          .slice(0, 3)
+          .map((l) => `${l.kind}${l.page ? ` (pág. ${l.page})` : ''}: ${l.sample}`)
+          .join(' | ');
+        throw new Error(
+          `Autoauditoria binária do PDF falhou (${pdfBinaryAudit.leaks.length} vazamento(s)): ${sample}. Exportação bloqueada.`
+        );
+      }
+
       triggerDownload(pdfRes.bytes, pdfRes.suggestedFileName, 'application/pdf');
       setStatusNotice(
         `Cópia PDF "${pdfRes.suggestedFileName}" (${pdfRes.pageCount} pág., SHA-256 ${pdfRes.sha256.slice(0, 12)}…) exportada com sucesso.`

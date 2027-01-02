@@ -2,7 +2,5 @@
   "name": "Programa Memória Viva — Tarjamento e Anonimização Documental (UEMG/UFMG)",
   "description": "Sistema 100% local no navegador para curadoria, tarjamento irreversível, OCR local e emissão de Certidão Técnica (LGPD, LAI e ECA) em documentos Office, OpenDocument, PDF e imagens.",
   "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "majorCapabilities": []
 }

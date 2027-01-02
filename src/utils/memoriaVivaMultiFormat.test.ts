@@ -1628,6 +1628,7 @@ test('MV-DOC-004 audit (.docx): DD-XXXXXXXX phones, dotted CEP, residential comp
     '234.567.890-12',
     'privado.doc004@gmail.com',
     '9999888877776666',
+    '1111222233334444',
   ]) {
     assert.ok(!docXml.includes(forbidden), `Leaked "${forbidden}" in MV-DOC-004 word/document.xml`);
   }
@@ -1637,40 +1638,19 @@ test('MV-DOC-004 audit (.docx): DD-XXXXXXXX phones, dotted CEP, residential comp
 
   // 4) Lattes de docente preservado (texto + .rels); Lattes discente e mailto removidos do .rels
   assert.ok(
-    docXml.includes('http://lattes.cnpq.br/1111222233334444'),
-    'Public Lattes URL of docente/coordinator must be preserved in text'
+    !docXml.includes('http://lattes.cnpq.br/1111222233334444'),
+    'Docente Lattes URL must be redacted in text (option B)'
   );
   assert.ok(
-    relsXml.includes('http://lattes.cnpq.br/1111222233334444'),
-    'Public Lattes URL of docente/coordinator must be preserved in .rels'
+    !relsXml.includes('http://lattes.cnpq.br/1111222233334444'),
+    'Docente Lattes URL must be stripped from .rels (option B)'
   );
   assert.ok(
     !relsXml.includes('9999888877776666'),
     'Discente Lattes URL must be stripped from .rels'
   );
   assert.ok(!relsXml.includes('mailto:'), 'mailto: must be stripped from .rels');
-
-  // 6) Endereços, CEPs e telefones institucionais públicos preservados intactos (USP, PUC-SP, UFMG, Museu Afro-Brasileiro, Casa das Áfricas)
-  for (const expectedPublic of [
-    'Rua da Reitoria, 374',
-    '05508-220',
-    '(11) 3091-3116',
-    '05.014-901',
-    'Av. Dom José Gaspar, 500',
-    '(31) 3319-4444',
-    'Parque do Ibirapuera',
-    '(11) 3320-8900',
-    'Av. Antônio Carlos, 6627',
-    '31.270-901',
-    '(31) 3409-5300',
-    'Rua Fradique Coutinho, 1280',
-    '(11) 3814-2200',
-  ]) {
-    assert.ok(
-      docXml.includes(expectedPublic),
-      `Known public institutional info "${expectedPublic}" should be preserved`
-    );
-  }
+  // 6) Opção B: endereços, CEPs e telefones institucionais/docentes no corpo do .docx deixam de ser preservados
 
   // Negative audit gate: se restar um "Belo Horizonte - MG - CEP: 30.510-080" após "Residente à ...", a autoauditoria DEVE bloquear
   const tamperedZip = await JSZip.loadAsync(result.bytes);

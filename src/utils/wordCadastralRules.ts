@@ -92,7 +92,7 @@ export const UFMG_INSTITUTIONAL_FOOTER_RE =
  * must NOT be redacted as private residential data.
  */
 export const KNOWN_PUBLIC_INSTITUTION_RE =
-  /(?:Universidade\s+de\s+S[ãa]o\s+Paulo|Pontif[íi]cia\s+Universidade\s+Cat[óo]lica|Museu\s+Afro[\s\-]*Brasil(?:eiro)?|Parque\s+do\s+Ibirapuera|Faculdade\s+de\s+Educa[çc][ãa]o|Casa\s+das\s+[ÁA]fricas)/i;
+  /(?:Universidade\s+de\s+S[ãa]o\s+Paulo|Museu\s+Afro[\s\-]*Brasil(?:eiro)?|Parque\s+do\s+Ibirapuera|Faculdade\s+de\s+Educa[çc][ãa]o|Casa\s+das\s+[ÁA]fricas)/i;
 
 const PERSONAL_RESIDENTIAL_PREFIX_RE =
   /\b(?:Residente\s+(?:[àa]|na|no|em)\b|Endere[çc]o\s+(?:Residencial|Completo|Domiciliar|Pessoal)\s*:|Resid[êe]ncia\s*:|Celular\s*:|Tel\.?\s*Res(?:idencial)?\s*:|Bairro\s*:|Complemento\s*:|Nome\s+do\s+Pai\s*:|Nome\s+da\s+M[ãa]e\s*:)/i;
@@ -115,19 +115,14 @@ export function isProtectedUfmgFooterContext(
 ): boolean {
   if (PERSONAL_RESIDENTIAL_PREFIX_RE.test(currentText)) return false;
   if (PERSONAL_OR_ATA_BODY_SIGNAL_RE.test(currentText)) return false;
-  // Strong institutional footer signal directly on this paragraph (Av. Antônio Carlos 6627, Campus Pampulha, 31270-901)
   if (UFMG_FOOTER_LINE_SIGNAL_RE.test(currentText)) return true;
-  // Known public institution directly referenced on this line (USP, PUC, Museu Afro-Brasileiro, Parque do Ibirapuera, Faculdade de Educação, Casa das Áfricas)
-  // Guard: never exempt a person's bio line that starts with Prof./Dr. and carries a personal mobile phone
   if (
     KNOWN_PUBLIC_INSTITUTION_RE.test(currentText) &&
     !(PERSON_BIO_HEADER_RE.test(currentText) && PERSONAL_MOBILE_PHONE_RE.test(currentText))
   ) {
     return true;
   }
-  // Inside word/footer*.xml, institutional UFMG/FAE header/address/landline text is protected
   if (isFooterPart && UFMG_INSTITUTIONAL_FOOTER_RE.test(currentText)) return true;
-  // Immediately following a known public institution header line (non-bio), protect public address/landline/CEP lines
   const immediatePrev = previousTexts[previousTexts.length - 1] ?? '';
   if (
     immediatePrev &&
@@ -137,7 +132,6 @@ export function isProtectedUfmgFooterContext(
   ) {
     return true;
   }
-  // Inside footer parts, protect subsequent lines after UFMG/FAE institutional header
   if (isFooterPart) {
     for (const prev of previousTexts) {
       if (prev && (UFMG_INSTITUTIONAL_FOOTER_RE.test(prev) || KNOWN_PUBLIC_INSTITUTION_RE.test(prev))) {

@@ -82,7 +82,7 @@ const CEP_STANDALONE_RE = /(?<!\d)\d{2}\.?\d{3}[-–—]\d{3}(?!\d)/g;
 export const CEP_AUDIT_RE = /(?:\bC\.?E\.?P\.?\s*[:\-]?\s*)?(?<!\d)\d{2}\.?\d{3}[-–—]\d{3}(?!\d)/gi;
 
 const PUBLIC_INSTITUTION_CEP_CONTEXT_RE =
-  /(?:Av\.?\s*Ant[ôo]nio\s+Carlos\s*,?\s*6627|Campus\s+Pampulha|31\.?270[\-\s]?901|fae\.ufmg\.br|www\.ufmg\.br|\bUFMG\b|\bUEMG\b|\bFAE\s*[-–—\/]\s*UFMG\b|\bUSP\b|\bPUC(?:[-\s]?(?:SP|MG|RJ|PR|RS))?\b|Universidade\s+de\s+S[ãa]o\s+Paulo|Universidade\s+Federal\s+de\s+Minas\s+Gerais|Pontif[íi]cia\s+Universidade\s+Cat[óo]lica|Museu\s+Afro[\s\-]*Brasil(?:eiro)?|Parque\s+do\s+Ibirapuera|Faculdade\s+de\s+Educa[çc][ãa]o|Casa\s+das\s+[ÁA]fricas|Programa\s+A[çc][õo]es\s+Afirmativas\s+na\s+UFMG)/i;
+  /(?:Av\.?\s*Ant[ôo]nio\s+Carlos\s*,?\s*6627|Campus\s+Pampulha|31\.?270[\-\s]?901|fae\.ufmg\.br|www\.ufmg\.br|\bUFMG\b|\bUEMG\b|\bFAE\s*[-–—\/]\s*UFMG\b|\bUSP\b|\bPUC(?:[-\s]?(?:SP|MG|RJ|PR|RS))?\b|Universidade\s+de\s+S[ãa]o\s+Paulo|Universidade\s+Federal\s+de\s+Minas\s+Gerais|Museu\s+Afro[\s\-]*Brasil(?:eiro)?|Parque\s+do\s+Ibirapuera|Faculdade\s+de\s+Educa[çc][ãa]o|Casa\s+das\s+[ÁA]fricas|Programa\s+A[çc][õo]es\s+Afirmativas\s+na\s+UFMG)/i;
 
 export const PERSONAL_RESIDENTIAL_LINE_SIGNAL_RE =
   /\b(?:Residente\s+(?:[àa]|na|no|em)(?=\s)|Endere[çc]o\s+(?:Completo|Residencial|Domiciliar|Pessoal)\s*:|Resid[êe]ncia\s*:|Bairro\s*:|Complemento\s*:)/i;
@@ -93,11 +93,11 @@ export const PHONE_WITH_DDD_RE =
 export const PHONE_LOCAL_HYPHEN_RE = /(?<!\d)9?\d{3,4}-\d{4}(?!\d)/g;
 export const PHONE_8_9_BARE_RE = /(?<!\d)[2-9]\d{7,8}(?!\d)/g;
 const PHONE_7_TO_11_LABELED_RE =
-  /\b((?:tel(?:efone)?(?:\(s\)|s)?\.?(?:\s*\/\s*fax|\s+(?:res(?:idencial)?\.?|com(?:ercial)?\.?|cel(?:ular)?\.?|trabalho|pessoal))?|cel(?:ular)?\.?|fone|fax|whatsapp|wpp|zap|contato|trabalho|resid[êe]ncia)\s*[:\-]?\s*)((?:\+?55[\s.\-]*)?(?:\(?0?\d{2}\)?[\s.\-]+)?(?:\d{2}[\s.\-]\d{2}[\s.\-]\d{2}[\s.\-]\d{2}|(?:9[\s.\-]?)?\d{3,5}[\s.\-]?\d{3,4}|\d{8,9})(?:\s*(?:\([a-zà-ú.]{2,12}\))?\s*(?:[\/;,e\-–—]|\bou\b)\s*(?:\(?0?\d{2}\)?[\s.\-]+)?(?:\d{2}[\s.\-]\d{2}[\s.\-]\d{2}[\s.\-]\d{2}|(?:9[\s.\-]?)?\d{3,5}[\s.\-]?\d{3,4}|\d{8,9}))*)/gi;
+  /\b((?:tel(?:efone|ephone)?(?:\(s\)|s)?\.?(?:\s*\/\s*fax|\s+(?:res(?:idencial)?\.?|com(?:ercial)?\.?|cel(?:ular)?\.?|trabalho|pessoal))?|cel(?:ular)?\.?|fone|fax|phone|whatsapp|wpp|zap|contato|trabalho|resid[êe]ncia)\s*[:\-]?\s*)((?:\+?55[\s.\-]*)?(?:\(?0?\d{2}\)?[\s.\-]+)?(?:\d{2}[\s.\-]\d{2}[\s.\-]\d{2}[\s.\-]\d{2}|(?:9[\s.\-]?)?\d{3,5}[\s.\-]?\d{3,4}|\d{8,9})(?:\s*(?:\([a-zà-ú.]{2,12}\))?\s*(?:[\/;,e\-–—]|\bou\b)\s*(?:\(?0?\d{2}\)?[\s.\-]+)?(?:\d{2}[\s.\-]\d{2}[\s.\-]\d{2}[\s.\-]\d{2}|(?:9[\s.\-]?)?\d{3,5}[\s.\-]?\d{3,4}|\d{8,9}))*)/gi;
 
 // Ancorado no fim do trecho anterior para evitar que "FAE/UFMG" no início da frase isente celular de discente adiante
 const INSTITUTIONAL_PHONE_CTX_RE =
-  /(?:tel(?:efone)?\.?\s*institucional(?:\s+[A-ZÀ-Úa-zà-ú0-9\/.\-]{2,24})?|secretaria(?:\s+(?:municipal|estadual|de\s+educa[çc][ãa]o|acad[êe]mica|de\s+sa[úu]de))?|prefeitura(?:\s+de\s+[A-Za-zÀ-Úà-ú\s]{2,24})?|\bSME\b|\bUFMG\b|\bUEMG\b|\bFAE(?:\s*[\/-]\s*UFMG)?\b|\bMEC\b|Universidade\s+de\s+S[ãa]o\s+Paulo|Pontif[íi]cia\s+Universidade\s+Cat[óo]lica|Museu\s+Afro[\s\-]*Brasil(?:eiro)?|Parque\s+do\s+Ibirapuera|Faculdade\s+de\s+Educa[çc][ãa]o|Casa\s+das\s+[ÁA]fricas|reitoria|pr[óo]-reitoria|coordena[çc][ãa]o\s+geral|central\s+de\s+atendimento|ouvidoria|0800)(?:\s*[-–—\/:,]?\s*(?:tel(?:efone)?s?\.?|fone|fax|ramal|contato))?\s*[:#\-–—]?\s*(?:\(?0?[1-9]{2}\)?[\s.\-]+)?$/i;
+  /(?:tel(?:efone|ephone)?\.?\s*institucional(?:\s+[A-ZÀ-Úa-zà-ú0-9\/.\-]{2,24})?|secretaria(?:\s+(?:municipal|estadual|de\s+educa[çc][ãa]o|acad[êe]mica|de\s+sa[úu]de))?|prefeitura(?:\s+de\s+[A-Za-zÀ-Úà-ú\s]{2,24})?|\bSME\b|\bUFMG\b|\bUEMG\b|\bFAE(?:\s*[\/-]\s*UFMG)?\b|\bMEC\b|Universidade\s+de\s+S[ãa]o\s+Paulo|Pontif[íi]cia\s+Universidade\s+Cat[óo]lica|Museu\s+Afro[\s\-]*Brasil(?:eiro)?|Parque\s+do\s+Ibirapuera|Faculdade\s+de\s+Educa[çc][ãa]o|Casa\s+das\s+[ÁA]fricas|reitoria|pr[óo]-reitoria|coordena[çc][ãa]o\s+geral|central\s+de\s+atendimento|ouvidoria|0800)(?:\s*[-–—\/:,]?\s*(?:tel(?:efone|ephone)?s?\.?|fone|fax|ramal|contato))?\s*[:#\-–—]?\s*(?:\(?0?[1-9]{2}\)?[\s.\-]+)?$/i;
 
 export const DOCX_MINOR_SIGNAL_RE = /\bmenor\s+de\b|\b1[0-7]\s*anos\b|\b[1-9]\s*anos\b/i;
 export const DOCENTE_TITLE_PREFIX_RE =
@@ -1373,11 +1373,11 @@ export function redactDocxParagraphText(
           break;
         }
       }
-      if (belongsToPreservedDocente) continue;
+      /* option B: docente Lattes not preserved */
       if (
         LATTES_URL_RE.test(matchedUrl) &&
         !DISCENTE_LATTES_CONTEXT_RE.test(paragraphText) &&
-        (inDocenteLattesContext || DOCENTE_LATTES_CONTEXT_RE.test(paragraphText))
+        false
       ) {
         continue;
       }

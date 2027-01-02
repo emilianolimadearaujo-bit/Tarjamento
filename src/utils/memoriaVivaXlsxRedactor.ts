@@ -607,6 +607,7 @@ function redactFreeText(
     isPersonalFormSection?: boolean;
     skipPhoneDetection?: boolean;
     preservePublicInstitutionalEmails?: boolean;
+    preservePublicLattes?: boolean;
     preservedInstitutionalEmails?: Set<string>;
   }
 ): string {
@@ -641,6 +642,12 @@ function redactFreeText(
     // 1.5) Fallback global de CPF formatado (000.000.000-00) e RG estadual/MG (nunca casa CNPJ nem natureza de despesa)
     work = work.replace(RE_CPF_FORMATTED, docIdTag);
     work = work.replace(RE_RG_STATE, docIdTag);
+
+    // 1.55) Telefones rotulados em inglês (Telephone/Phone/Fax)
+    work = work.replace(
+      /\b(?:Telephone|Phone|Fax)\s*:\s*\(?\d{2}\)?[\s.-]*(?:9[\s.-]?)?\d{4}[-.\s]?\d{4}\b/gi,
+      contactTag
+    );
 
     // 1.6) Dentro de seção pessoal de formulário (ex.: abaixo de 19 UF / 20 CEP), oculta CEP residencial preservando sigla UF ("MG")
     if (opts.isPersonalFormSection) {
@@ -704,7 +711,18 @@ function redactFreeText(
     }
   }
 
-  work = work.replace(/__URL_TOKEN_(\d+)__/g, (_, i) => urls[Number(i)] ?? '');
+  work = work.replace(/__URL_TOKEN_(\d+)__/g, (_, i) => {
+    const url = urls[Number(i)] ?? '';
+    if (
+      opts.profile === 'PUBLICO_ANONIMIZADO' &&
+      !opts.isProtectedMetadataCol &&
+      !opts.preservePublicLattes &&
+      /(?:lattes\.cnpq\.br|buscatextual\.cnpq\.br|orcid\.org|escavador\.com|linkedin\.com|instagram\.com|facebook\.com|wa\.me)/i.test(url)
+    ) {
+      return idTag;
+    }
+    return url;
+  });
   return sanitizeXml10(work);
 }
 
@@ -1428,6 +1446,7 @@ export async function redactMemoriaVivaXlsx(
             isPersonalFormSection: !isTabularDataSheet && currentFormSection === 'personal',
             skipPhoneDetection: isSiafiBudgetCell,
             preservePublicInstitutionalEmails: !isTabularDataSheet,
+            preservePublicLattes: isInstitutionalSheet,
             preservedInstitutionalEmails,
           });
 

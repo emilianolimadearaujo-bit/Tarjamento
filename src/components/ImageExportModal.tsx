@@ -20,6 +20,7 @@ import {
   type ImageSessionInfo,
 } from '../utils/memoriaVivaImageRedactor';
 import { exportRedactedImageToPdf } from '../utils/memoriaVivaToPdfExporter';
+import { auditPdfBinaryArtifact } from '../utils/pdfBinaryAudit';
 import type { RedactionProfile } from '../utils/memoriaVivaXlsxRedactor';
 
 interface ImageExportModalProps {
@@ -170,6 +171,21 @@ export function ImageExportModal({
         discenteNames,
         preservedDocenteNames,
       });
+      
+
+      const pdfBinaryAudit = await auditPdfBinaryArtifact(pdfRes.bytes, {
+        discenteNames,
+      });
+      if (!pdfBinaryAudit.passed) {
+        const sample = pdfBinaryAudit.leaks
+          .slice(0, 3)
+          .map((l) => `${l.kind}${l.page ? ` (pág. ${l.page})` : ''}: ${l.sample}`)
+          .join(' | ');
+        throw new Error(
+          `Autoauditoria binária do PDF falhou (${pdfBinaryAudit.leaks.length} vazamento(s)): ${sample}. Exportação bloqueada.`
+        );
+      }
+
       onDownloadBytes(pdfRes.bytes, pdfRes.suggestedFileName, 'application/pdf');
       onNotify(
         `Cópia PDF com Certidão Técnica "${pdfRes.suggestedFileName}" (2 pág.) exportada localmente.`

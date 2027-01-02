@@ -625,65 +625,12 @@ function extractEmailCorrespondenceContextFromXml(
  * para preservar o link docente enquanto todos os links de discentes e `mailto:` continuam bloqueados.
  */
 function collectPreservedDocenteLattesRIds(
-  rawXml: string,
-  relsXml: string | undefined,
-  isDocenteDocument: boolean,
-  preservedDocenteSet: Set<string>
+  _rawXml: string,
+  _relsXml: string | undefined,
+  _isDocenteDocument: boolean,
+  _preservedDocenteSet: Set<string>
 ): Set<string> {
-  const preserved = new Set<string>();
-  if (!relsXml) return preserved;
-
-  const lattesRIds = new Set<string>();
-  const relRe = /<Relationship\b[^>]*\/?>/g;
-  let rm: RegExpExecArray | null;
-  while ((rm = relRe.exec(relsXml)) !== null) {
-    const tag = rm[0];
-    const id = tag.match(/\bId="([^"]+)"/)?.[1] ?? '';
-    const target = tag.match(/\bTarget="([^"]+)"/)?.[1] ?? '';
-    if (id && LATTES_URL_RE.test(target.trim())) {
-      lattesRIds.add(id);
-    }
-  }
-  if (lattesRIds.size === 0) return preserved;
-
-  const cleanXml = sanitizeXml10(rawXml)
-    .replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/g, '')
-    .replace(/<w:moveFrom\b[^>]*>[\s\S]*?<\/w:moveFrom>/g, '');
-
-  const recent: string[] = [];
-  let roleCtx: RoleSectionContext = isDocenteDocument ? 'docente' : 'unknown';
-  const pMatches = cleanXml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g) ?? [];
-  for (const pXml of pMatches) {
-    let pText = '';
-    const tRe = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g;
-    let tm: RegExpExecArray | null;
-    while ((tm = tRe.exec(pXml)) !== null) {
-      pText += decodeXmlEntities(tm[1]);
-    }
-    const trimmed = pText.trim();
-    const inDocenteCtx = computeInDocenteLattesContext(
-      pText,
-      recent,
-      roleCtx,
-      isDocenteDocument,
-      preservedDocenteSet
-    );
-    if (inDocenteCtx && pXml.includes('<w:hyperlink')) {
-      const hlRe = /<w:hyperlink\b[^>]*\b(?:r:|[A-Za-z0-9_-]+:)id="([^"]+)"/gi;
-      let hm: RegExpExecArray | null;
-      while ((hm = hlRe.exec(pXml)) !== null) {
-        if (lattesRIds.has(hm[1])) {
-          preserved.add(hm[1]);
-        }
-      }
-    }
-    if (trimmed) {
-      roleCtx = updateRoleSectionContext(trimmed, roleCtx);
-      recent.push(trimmed);
-      if (recent.length > 6) recent.shift();
-    }
-  }
-  return preserved;
+  return new Set<string>();
 }
 
 
