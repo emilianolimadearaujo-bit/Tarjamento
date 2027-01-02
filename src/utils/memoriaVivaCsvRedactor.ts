@@ -76,6 +76,26 @@ function formatCategoryTag(category: LegalRedactionCategory, mode: 'legal' | 'ba
  * quando o arquivo veio de exportação legada do Excel Windows.
  */
 function decodeCsvInput(bytes: Uint8Array): string {
+  // A12: Excel "Texto Unicode" gera UTF-16 LE/BE com BOM proprio.
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes).replace(/^\uFEFF/, '');
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes).replace(/^\uFEFF/, '');
+  }
+  // Heuristica para UTF-16 sem BOM: muitos bytes nulos alternados no inicio.
+  if (bytes.length >= 4) {
+    let zeroOdd = 0;
+    let zeroEven = 0;
+    const sampleLen = Math.min(bytes.length, 4096);
+    for (let i = 0; i < sampleLen; i++) {
+      if (bytes[i] === 0) (i % 2 === 0 ? zeroEven++ : zeroOdd++);
+    }
+    if (zeroEven > sampleLen * 0.2 || zeroOdd > sampleLen * 0.2) {
+      const enc = zeroOdd >= zeroEven ? 'utf-16le' : 'utf-16be';
+      return new TextDecoder(enc).decode(bytes).replace(/^\uFEFF/, '');
+    }
+  }
   try {
     const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     return decoded.replace(/^\uFEFF/, '');
@@ -307,6 +327,9 @@ export async function redactMemoriaVivaCsv(
 
   const originalSha256 = await computeSha256Hex(inputBytes);
   const decoded = decodeCsvInput(inputBytes);
+  if (decoded.includes('\0')) {
+    throw new Error('Arquivo CSV/TSV contem bytes nulos (binario ou codificacao nao suportada): exportacao bloqueada.');
+  }
   const delimiter = detectCsvOrTsvDelimiter(decoded, originalFileName);
   const matrix = parseCsvMatrix(decoded, delimiter);
 
