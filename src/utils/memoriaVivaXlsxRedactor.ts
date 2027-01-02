@@ -930,6 +930,57 @@ function redactNominalTailAfterTriggerColon(
 // 5. FUNÇÃO PRINCIPAL DE TARJAMENTO (.xlsx via ExcelJS)
 // ---------------------------------------------------------------------------
 
+const AUX_TABULAR_HEADER_RE =
+  /^(?:n[º°o]\.?|#|ordem|matr[ií]cula|registro|ra|curso|turma|disciplina|frequ[êe]ncia|nota(?:\s+final)?|m[ée]dia|resultado|assinatura|data|uf|cidade|munic[íi]pio|escola|institui[çc][ãa]o|orientador(?:a)?|t[íi]tulo)\b/i;
+
+function detectTabularHeaderRow(
+  ws: ExcelJS.Worksheet,
+  mergeIndex: WorksheetMergeIndex,
+  isSummary: boolean
+): { headerRowNumber: number; headersByCol: Map<number, string>; isTabularDataSheet: boolean } {
+  const readRowHeaders = (rowNum: number) => {
+    const map = new Map<number, string>();
+    let recognized = 0;
+    let sensitiveHeader = 0;
+    let auxHeader = 0;
+    let hasNumberedFormLabel = false;
+    let hasPiiValue = false;
+    ws.getRow(rowNum).eachCell({ includeEmpty: false }, (cell, colNumber) => {
+      if (isSlaveMergedCell(cell, mergeIndex)) return;
+      const val = (extractPlainText(cell.value) ?? '').trim();
+      if (!val) return;
+      map.set(colNumber, val);
+      if (/^\d{1,2}\s+[A-ZÁÀÂÃÉÊÍÓÔÕÚÇ]/.test(val)) hasNumberedFormLabel = true;
+      if (/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b|@/.test(val)) hasPiiValue = true;
+      const isContact = isFullContactColumn(val);
+      const isDiscente = isDiscenteIdentityColumn(val);
+      if (isContact || isDiscente) sensitiveHeader++;
+      if (isContact || isDiscente || isProtectedMetadataColumn(val) || isObservationsColumn(val)) {
+        recognized++;
+      } else if (AUX_TABULAR_HEADER_RE.test(val)) {
+        auxHeader++;
+      }
+    });
+    return { map, recognized, sensitiveHeader, auxHeader, hasNumberedFormLabel, hasPiiValue };
+  };
+
+  const r1 = readRowHeaders(1);
+  if (r1.recognized >= 2) {
+    return { headerRowNumber: 1, headersByCol: r1.map, isTabularDataSheet: true };
+  }
+  if (!isSummary) {
+    const maxProbe = Math.min(10, ws.rowCount || 10);
+    for (let r = 1; r <= maxProbe; r++) {
+      const info = r === 1 ? r1 : readRowHeaders(r);
+      if (info.map.size < 2 || info.hasNumberedFormLabel || info.hasPiiValue) continue;
+      if (info.recognized >= 2 || (info.sensitiveHeader >= 1 && info.recognized + info.auxHeader >= 2)) {
+        return { headerRowNumber: r, headersByCol: info.map, isTabularDataSheet: true };
+      }
+    }
+  }
+  return { headerRowNumber: 1, headersByCol: r1.map, isTabularDataSheet: false };
+}
+
 export async function redactMemoriaVivaXlsx(
   inputFile: File | ArrayBuffer | Uint8Array,
   originalFileName: string,
@@ -982,16 +1033,19 @@ export async function redactMemoriaVivaXlsx(
     lattesCountBySheetTotal.set(wsKey, 0);
 
     const isInstitutionalSheet = matchesAnyPattern(ws.name, INSTITUTIONAL_SHEET_PATTERNS);
+    const isSummaryPass1 = isSummaryCoverSheet(ws.name);
+    const mergeIndexPass1 = buildWorksheetMergeIndex(ws);
+    const { headerRowNumber: pass1HeaderRow, headersByCol: pass1Headers } = detectTabularHeaderRow(
+      ws,
+      mergeIndexPass1,
+      isSummaryPass1
+    );
     const nameColIndices = new Set<number>();
-
-    const headerRow = ws.getRow(1);
-    headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-      if (isSlaveMergedCell(cell)) return;
-      const headerTxt = (extractPlainText(cell.value) ?? '').trim();
+    for (const [colNumber, headerTxt] of pass1Headers.entries()) {
       if (matchesAnyPattern(headerTxt, DISCENTE_NAME_COL_PATTERNS)) {
         nameColIndices.add(colNumber);
       }
-    });
+    }
 
     ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
       row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
@@ -1001,7 +1055,7 @@ export async function redactMemoriaVivaXlsx(
 
         // Contagem programática de células com lattes.cnpq.br por aba e letra de coluna (ex.: K)
         if (
-          rowNumber > 1 &&
+          rowNumber > pass1HeaderRow &&
           ((txt && /lattes\.cnpq\.br/i.test(txt)) ||
             (rawHyperlink && /lattes\.cnpq\.br/i.test(rawHyperlink)))
         ) {
@@ -1043,7 +1097,7 @@ export async function redactMemoriaVivaXlsx(
 
         if (
           options.profile === 'PUBLICO_ANONIMIZADO' &&
-          rowNumber > 1 &&
+          rowNumber > pass1HeaderRow &&
           nameColIndices.has(colNumber)
         ) {
           const cleanName = stripNameAnnotations(txt.trim());
@@ -1078,29 +1132,12 @@ export async function redactMemoriaVivaXlsx(
     const isSummary = isSummaryCoverSheet(ws.name);
 
     const mergeIndex = buildWorksheetMergeIndex(ws);
-    const headersByCol = new Map<number, string>();
     const rowLabelByRow = new Map<number, string>();
-
-    const firstRow = ws.getRow(1);
-    firstRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-      if (isSlaveMergedCell(cell, mergeIndex)) return;
-      const val = extractPlainText(cell.value);
-      if (val) headersByCol.set(colNumber, val.trim());
-    });
-
-    // Identifica se a aba segue o layout tabular clássico (cabeçalhos de coluna reconhecidos na Linha 1)
-    let recognizedTabularHeadersCount = 0;
-    for (const h of headersByCol.values()) {
-      if (
-        isFullContactColumn(h) ||
-        isDiscenteIdentityColumn(h) ||
-        isProtectedMetadataColumn(h) ||
-        isObservationsColumn(h)
-      ) {
-        recognizedTabularHeadersCount++;
-      }
-    }
-    const isTabularDataSheet = recognizedTabularHeadersCount >= 2;
+    const { headerRowNumber, headersByCol, isTabularDataSheet } = detectTabularHeaderRow(
+      ws,
+      mergeIndex,
+      isSummary
+    );
     const isFormSheet = detectFormSheetMode(ws, mergeIndex, isTabularDataSheet);
 
     ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
@@ -1247,12 +1284,12 @@ export async function redactMemoriaVivaXlsx(
           return;
         }
 
-        // Preserva cabeçalhos de coluna na linha 1 das abas de dados
-        if (rowNumber === 1 && !isSummary) {
+        // Preserva cabeçalhos de coluna na linha de cabeçalho detectada das abas de dados
+        if (rowNumber === headerRowNumber && !isSummary) {
           return;
         }
 
-        const colHeader = headersByCol.get(colNumber) ?? '';
+        const colHeader = rowNumber > headerRowNumber ? (headersByCol.get(colNumber) ?? '') : '';
         const originalText = extractPlainText(val);
         const hadHyperlink = isHyperlinkValue(val);
         const rawHyperlink = hadHyperlink ? val.hyperlink : '';

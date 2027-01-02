@@ -50,11 +50,9 @@ export const PROTECTED_METADATA_COL_PATTERNS: RegExp[] = [
 ];
 
 export const DISCENTE_NAME_COL_PATTERNS: RegExp[] = [
-  /^nome_completo$/i,
-  /^nome_cursista$/i,
-  /^nome_aluno$/i,
-  /^nome_discente$/i,
-  /^nome_bolsista$/i,
+  /^nome[\s_-]+completo$/i,
+  /^nome[\s_-]+(?:d[oa](?:\([oa]\))?[\s_-]+)?(?:cursista|alun[oa](?:\(a\))?|discente|bolsista|estudante|participante)s?$/i,
+  /^(?:alun[oa](?:\(a\))?|discente|cursista)$/i,
   /^nome$/i,
 ];
 
