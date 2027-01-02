@@ -550,6 +550,124 @@ function redactOdfParagraphString(
   return { redactedText: out, changed: out !== text };
 }
 
+function encodeOdfPlaceholderIndex(idx: number): string {
+  let n = idx;
+  let out = '';
+  do {
+    out = String.fromCharCode(97 + (n % 26)) + out;
+    n = Math.floor(n / 26);
+  } while (n > 0);
+  return out;
+}
+
+function extractTopLevelBalancedOdf(
+  xml: string,
+  tagName: string
+): Array<{ start: number; end: number; openTag: string; inner: string; xml: string }> {
+  const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tagRe = new RegExp(`<(\\/?)${escaped}(?=\\s|\\/|>)[^>]*>`, 'gi');
+  const results: Array<{ start: number; end: number; openTag: string; inner: string; xml: string }> = [];
+  let depth = 0;
+  let openStart = -1;
+  let openTagEnd = -1;
+  let openTag = '';
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(xml)) !== null) {
+    const full = m[0];
+    const isClose = m[1] === '/';
+    const isSelfClosing = !isClose && full.endsWith('/>');
+    if (isSelfClosing) {
+      if (depth === 0) {
+        results.push({ start: m.index, end: m.index + full.length, openTag: full, inner: '', xml: full });
+      }
+      continue;
+    }
+    if (!isClose) {
+      if (depth === 0) {
+        openStart = m.index;
+        openTagEnd = m.index + full.length;
+        openTag = full;
+      }
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0 && openStart !== -1) {
+        const end = m.index + full.length;
+        results.push({
+          start: openStart,
+          end,
+          openTag,
+          inner: xml.slice(openTagEnd, m.index),
+          xml: xml.slice(openStart, end),
+        });
+        openStart = -1;
+      }
+    }
+  }
+  return results;
+}
+
+function redactOdfSubtree(
+  xml: string,
+  ctx: OdfTextContext
+): { xml: string; redactedUnitsCount: number } {
+  let working = xml;
+  let redactedUnitsCount = 0;
+  const placeholderMap = new Map<string, string>();
+
+  for (const containerTag of ['text:note', 'draw:frame']) {
+    const els = extractTopLevelBalancedOdf(working, containerTag);
+    if (els.length === 0) continue;
+    let rebuilt = '';
+    let cursor = 0;
+    for (const el of els) {
+      rebuilt += working.slice(cursor, el.start);
+      cursor = el.end;
+      if (el.openTag.endsWith('/>')) {
+        rebuilt += el.xml;
+        continue;
+      }
+      const sub = redactOdfSubtree(el.inner, ctx);
+      redactedUnitsCount += sub.redactedUnitsCount;
+      const token = `\uE000odfph${encodeOdfPlaceholderIndex(placeholderMap.size)}\uE001`;
+      placeholderMap.set(token, `${el.openTag}${sub.xml}</${containerTag}>`);
+      rebuilt += token;
+    }
+    rebuilt += working.slice(cursor);
+    working = rebuilt;
+  }
+
+  const svgAltRe = /<(svg:(?:title|desc))(\s[^>]*[^/])?>([\s\S]*?)<\/\1>/gi;
+  working = working.replace(svgAltRe, (full, tagName: string, attrs = '', inner: string) => {
+    const plain = extractOdfPlainText(inner);
+    if (!plain.trim()) return full;
+    const { redactedText, changed } = redactOdfParagraphString(plain, ctx);
+    if (!changed) return full;
+    redactedUnitsCount++;
+    return `<${tagName}${attrs}>${escapeXmlText(redactedText)}</${tagName}>`;
+  });
+
+  const pAndHRe = /<(text:(?:p|h))(\s[^>]*[^/])?>([\s\S]*?)<\/\1>/g;
+  working = working.replace(pAndHRe, (full, tagName: string, attrs = '', inner: string) => {
+    const plain = extractOdfPlainText(inner);
+    if (!plain.trim()) return full;
+    const { redactedText, changed } = redactOdfParagraphString(plain, ctx);
+    if (!changed) return full;
+    redactedUnitsCount++;
+    const firstSpanOpen = inner.match(/<text:span\b[^>]*>/i)?.[0];
+    if (firstSpanOpen && !firstSpanOpen.endsWith('/>')) {
+      return `<${tagName}${attrs}>${firstSpanOpen}${escapeXmlText(redactedText)}</text:span></${tagName}>`;
+    }
+    return `<${tagName}${attrs}>${escapeXmlText(redactedText)}</${tagName}>`;
+  });
+
+  if (placeholderMap.size > 0) {
+    working = working.replace(/\uE000odfph[a-z]+\uE001/g, (tok) => placeholderMap.get(tok) ?? '');
+  }
+
+  return { xml: working, redactedUnitsCount };
+}
+
 function redactOdfTextXmlPart(
   xml: string,
   format: 'odt' | 'odp',
@@ -603,21 +721,10 @@ function redactOdfTextXmlPart(
     }
   }
 
-  // 4) Redact all <text:p> and <text:h> elements in-place preserving opening tag attributes (styles!)
-  const pAndHRe = /<(text:(?:p|h))(\s[^>]*[^/])?>([\s\S]*?)<\/\1>/g;
-  working = working.replace(pAndHRe, (full, tagName: string, attrs = '', inner: string) => {
-    const plain = extractOdfPlainText(inner);
-    if (!plain.trim()) return full;
-    const { redactedText, changed } = redactOdfParagraphString(plain, ctx);
-    if (!changed) return full;
-    redactedUnitsCount++;
-    // Preserve first <text:span ...> wrapper style if the paragraph was styled via a span
-    const firstSpanOpen = inner.match(/<text:span\b[^>]*>/i)?.[0];
-    if (firstSpanOpen && !firstSpanOpen.endsWith('/>')) {
-      return `<${tagName}${attrs}>${firstSpanOpen}${escapeXmlText(redactedText)}</text:span></${tagName}>`;
-    }
-    return `<${tagName}${attrs}>${escapeXmlText(redactedText)}</${tagName}>`;
-  });
+  // 4) Tarjar recursivamente notas (<text:note>), quadros (<draw:frame>), alt text (<svg:title>/<svg:desc>) e <text:p>/<text:h> (A9)
+  const subRes = redactOdfSubtree(working, ctx);
+  working = subRes.xml;
+  redactedUnitsCount += subRes.redactedUnitsCount;
 
   return {
     xml: ensureXmlDeclaration(sanitizeXml10(working)),
