@@ -118,3 +118,28 @@ export function isFullContactColumn(header?: string): boolean {
   if (isProtectedMetadataColumn(header)) return false;
   return matchesAnyPattern(header, FULL_CONTACT_COL_PATTERNS);
 }
+
+/** Subconjunto de colunas de identificacao documental/cadastral (etiqueta Dado Cadastral) */
+export const CADASTRAL_DATA_COL_PATTERNS: RegExp[] = [
+  /^cpf$/i,
+  /^rg$/i,
+  /^nis$/i,
+  /^masp$/i,
+  /^pis/i,
+  /^pasep/i,
+  /endere[cç]o/i,
+  /^cep$/i,
+  /conta_banc/i,
+  /dados_banc/i,
+];
+
+export function isCadastralDataColumn(header?: string): boolean {
+  if (!header) return false;
+  if (isProtectedMetadataColumn(header)) return false;
+  return matchesAnyPattern(header, CADASTRAL_DATA_COL_PATTERNS);
+}
+
+export function isBulkContactListColumn(header?: string): boolean {
+  if (!header) return false;
+  return /lista_limpa_para_colar/i.test(header.trim());
+}

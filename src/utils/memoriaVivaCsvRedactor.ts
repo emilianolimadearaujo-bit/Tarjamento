@@ -19,6 +19,8 @@ import {
 import {
   INSTITUTIONAL_SHEET_PATTERNS,
   isDiscenteIdentityColumn,
+  isBulkContactListColumn,
+  isCadastralDataColumn,
   isFullContactColumn,
   isProtectedMetadataColumn,
   matchesAnyPattern,
@@ -394,7 +396,11 @@ export async function redactMemoriaVivaCsv(
         /^fonte_drive$/i.test(header) || /^situa[çc][ãa]o/i.test(header);
 
       if (header && !isProtectedMeta && isFullContactColumn(header)) {
-        if (
+        if (isBulkContactListColumn(header)) {
+          nextVal = formatCategoryTag('BULK_CONTACT_LIST', mode);
+        } else if (isCadastralDataColumn(header)) {
+          nextVal = formatCategoryTag('SENSITIVE_DOCUMENT_ID', mode);
+        } else if (
           preserveInstPhones &&
           /\b(?:institucional|sme|ufmg|uemg|fae|fale|secretaria|reitoria)\b/i.test(rawVal) &&
           !rawVal.includes('@')
