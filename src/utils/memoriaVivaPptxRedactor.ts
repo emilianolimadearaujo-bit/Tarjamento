@@ -694,6 +694,33 @@ export async function auditRedactedPptx(
     }
   }
 
+  // 6.5) Portões A8: comentários/autores, gráficos/objetos, miniatura, custom.xml e SmartArt
+  for (const p of Object.keys(zip.files)) {
+    if (zip.files[p].dir) continue;
+    if (/^ppt\/comments\//i.test(p) || /^ppt\/commentAuthors\.xml$/i.test(p)) {
+      issues.push({ severity: 'error', sheet: p, rule: 'PPTX_COMMENTS_LEAK', message: `Comentários/autores residuais detectados (${p}).` });
+    } else if (/^ppt\/charts\//i.test(p) || /^ppt\/embeddings\//i.test(p) || /^ppt\/activeX\//i.test(p) || /^ppt\/control\//i.test(p)) {
+      issues.push({ severity: 'error', sheet: p, rule: 'PPTX_CHART_OR_OBJECT_LEAK', message: `Gráfico ou objeto embutido não auditável detectado (${p}).` });
+    } else if (/^docProps\/thumbnail\./i.test(p)) {
+      issues.push({ severity: 'error', sheet: p, rule: 'PPTX_THUMBNAIL_LEAK', message: `Miniatura residual detectada (${p}).` });
+    }
+  }
+  const customPropsPath = findZipPathCaseInsensitive(zip, 'docProps/custom.xml');
+  if (customPropsPath) {
+    const cXml = await zip.file(customPropsPath)!.async('string');
+    if (/<(?:[A-Za-z0-9_-]+:)?property\b/i.test(cXml)) {
+      issues.push({ severity: 'error', sheet: customPropsPath, rule: 'PPTX_CUSTOM_PROPS_LEAK', message: 'Propriedades personalizadas residuais detectadas em docProps/custom.xml.' });
+    }
+  }
+  const diagramPathsAudit = Object.keys(zip.files).filter((p) => !zip.files[p].dir && /^ppt\/diagrams\/.*\.xml$/i.test(p));
+  for (const dp of diagramPathsAudit) {
+    const rawD = await zip.file(dp)!.async('string');
+    const plainD = rawD.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    if (/\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b/.test(plainD) || /[A-Za-z0-9._%+-]+@(?!.*(?:\.gov\.br|\.ufmg\.br|\.uemg\.br|\.edu\.br))[A-Za-z0-9.-]+\.[A-Za-z]{2,}/i.test(plainD)) {
+      issues.push({ severity: 'error', sheet: dp, rule: 'PPTX_SMARTART_LEAK', message: `Dado sensível (CPF/e-mail) detectado em ${dp}.` });
+    }
+  }
+
   // 7) Verificar docProps/core.xml
   if (scrubMeta) {
     const corePath = findZipPathCaseInsensitive(zip, 'docProps/core.xml');
@@ -805,6 +832,13 @@ export async function redactMemoriaVivaPptx(
       return na - nb;
     });
 
+  const masterLayoutPaths = Object.keys(zip.files)
+    .filter((p) => !zip.files[p].dir && /^ppt\/(?:slideMasters\/slideMaster\d+|slideLayouts\/slideLayout\d+)\.xml$/i.test(p))
+    .sort();
+  const diagramPaths = Object.keys(zip.files)
+    .filter((p) => !zip.files[p].dir && /^ppt\/diagrams\/.*\.xml$/i.test(p))
+    .sort();
+
   let totalRedactedUnits = 0;
   let totalRemovedLinks = 0;
 
@@ -812,8 +846,12 @@ export async function redactMemoriaVivaPptx(
     const dir = partPath.slice(0, partPath.lastIndexOf('/'));
     const file = partPath.slice(partPath.lastIndexOf('/') + 1);
     const relsPath = `${dir}/_rels/${file}.rels`;
-    const { removedIds, removedCount } = await scrubSlideRels(zip, relsPath, options.profile);
-    totalRemovedLinks += removedCount;
+    let removedIds: Set<string> = new Set();
+    if (zip.file(relsPath)) {
+      const r = await scrubSlideRels(zip, relsPath, options.profile);
+      removedIds = r.removedIds;
+      totalRemovedLinks += r.removedCount;
+    }
 
     const xml = await zip.file(partPath)!.async('string');
     const { xml: updatedXml, redactedParagraphsCount } = redactPresentationXmlPartInPlace(
@@ -835,8 +873,47 @@ export async function redactMemoriaVivaPptx(
     await processPart(np);
   }
 
+  for (const ml of masterLayoutPaths) {
+    await processPart(ml);
+  }
+  for (const dg of diagramPaths) {
+    await processPart(dg);
+  }
+
   if (options.scrubMetadata !== false) {
     await scrubPptxMetadata(zip);
+  }
+
+  // A8: remover comentários, autores e miniatura; limpar custom.xml
+  const removePptxPart = async (re: RegExp) => {
+    const victims = Object.keys(zip.files).filter((p) => !zip.files[p].dir && re.test(p));
+    if (victims.length === 0) return;
+    for (const v of victims) zip.remove(v);
+    const relsPaths = Object.keys(zip.files).filter((p) => !zip.files[p].dir && /\.rels$/i.test(p));
+    for (const rp of relsPaths) {
+      const raw = await zip.file(rp)!.async('string');
+      const cleaned = raw.replace(/<Relationship\b[^>]*Target="[^"]*(?:comments|commentAuthors|thumbnail)[^"]*"[^>]*\/>/gi, '');
+      if (cleaned !== raw) zip.file(rp, cleaned, { createFolders: false });
+    }
+    const ctPath = findZipPathCaseInsensitive(zip, '[Content_Types].xml');
+    if (ctPath) {
+      const ct = await zip.file(ctPath)!.async('string');
+      const cleanedCt = ct.replace(/<Override\b[^>]*PartName="[^"]*(?:\/ppt\/comments\/|\/ppt\/commentAuthors\.xml|\/docProps\/thumbnail\.)[^"]*"[^>]*\/>/gi, '');
+      if (cleanedCt !== ct) zip.file(ctPath, cleanedCt, { createFolders: false });
+    }
+  };
+
+  await removePptxPart(/^ppt\/comments\/|^ppt\/commentAuthors\.xml$|^docProps\/thumbnail\./i);
+
+  if (options.scrubMetadata !== false) {
+    const customPath = findZipPathCaseInsensitive(zip, 'docProps/custom.xml');
+    if (customPath) {
+      zip.file(
+        customPath,
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"></Properties>',
+        { createFolders: false }
+      );
+    }
   }
 
   const outputBytes = await repackZipCleanUint8Array(zip);
